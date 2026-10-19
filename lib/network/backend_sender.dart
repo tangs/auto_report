@@ -211,6 +211,7 @@ class BackendSender {
     required bool isSuccess,
     required int httpRequestTimeoutSeconds,
     required VoidCallback? dataUpdated,
+    bool requireAcknowledgement = false,
     // required ValueChanged<LogItem> onLogged,
   }) async {
     final host = platformUrl.replaceAll('http://', '');
@@ -245,6 +246,29 @@ class BackendSender {
     //   content: 'dest phone number: $destNumber, amount: $money'
     //       ', report ret: ${!isFail}',
     // ));
+    if (requireAcknowledgement) {
+      var acknowledged = false;
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        try {
+          // The existing native backend also accepts legacy empty 2xx acknowledgements.
+          if (response.body.trim().isEmpty) {
+            acknowledged = true;
+          } else {
+            final body = jsonDecode(response.body);
+            acknowledged = body is Map &&
+                (!body.containsKey('success') || body['success'] == true) &&
+                (!body.containsKey('status') || body['status'] == 'T') &&
+                (body['error'] == null || body['error'] == '');
+          }
+        } on FormatException {
+          acknowledged = false;
+        }
+      }
+      logger.i(
+          'cash-result callback: withdrawalsId=$withdrawalsId, type=${isSuccess ? 2 : 3}, http=${response.statusCode}, acknowledged=$acknowledged');
+      dataUpdated?.call();
+      return acknowledged;
+    }
     logger.i('report send money success.');
     // cashSuccessCnt++;
     dataUpdated?.call();

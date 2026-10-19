@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:auto_report/banks/kbz/config/aeskey_getter.dart';
 import 'package:auto_report/banks/kbz/config/config.dart';
+import 'package:auto_report/banks/kbz/data/account/pending_cash_result.dart';
 import 'package:auto_report/model/data/log/log_item.dart';
 import 'package:auto_report/model/data/account.dart';
 import 'package:auto_report/network/proto/get_cash_list_response.dart';
@@ -16,6 +18,7 @@ import 'package:auto_report/utils/log_helper.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_easyloading/flutter_easyloading.dart';
 import 'package:tuple/tuple.dart';
+import 'package:localstorage/localstorage.dart';
 
 enum RequestType { updateOrder, updateBalance, sendCash }
 
@@ -73,6 +76,79 @@ class AccountData implements Account {
   int cashSuccessCnt = 0;
   int cashFailCnt = 0;
 
+  PendingCashResult? pendingCashResult;
+  bool _cashTransferActive = false;
+  bool _cashStateUnavailable = false;
+  bool get cashStateUnavailable => _cashStateUnavailable;
+  DateTime _lastCashCallbackAttempt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool get cashNeedsReview =>
+      !_cashTransferActive &&
+      pendingCashResult != null &&
+      pendingCashResult!.isSuccess == null;
+  String get _cashStateKey => 'kbz_cash_state:$platformUrl:$phoneNumber';
+
+  void _saveCashState() {
+    localStorage.setItem(
+        _cashStateKey,
+        jsonEncode({
+          'pending': pendingCashResult?.toJson(),
+          'successCount': cashSuccessCnt,
+          'failCount': cashFailCnt,
+          'completedIds': withdrawalsIdSeq,
+        }));
+  }
+
+  void _restoreCashState() {
+    final saved = localStorage.getItem(_cashStateKey);
+    if (saved == null) return;
+    try {
+      final state = jsonDecode(saved) as Map<String, dynamic>;
+      cashSuccessCnt = state['successCount'] as int? ?? 0;
+      cashFailCnt = state['failCount'] as int? ?? 0;
+      final completed = (state['completedIds'] as List? ?? []).cast<String>();
+      withdrawalsIdSeq.addAll(completed);
+      withdrawalsIds.addAll(completed);
+      if (state['pending'] != null) {
+        pendingCashResult = PendingCashResult.fromJson(
+            Map<String, dynamic>.from(state['pending']));
+        if (cashNeedsReview) {
+          disableCash = true;
+          disableRechargeTransfer = true;
+        }
+      }
+    } catch (e) {
+      _cashStateUnavailable = true;
+      disableCash = true;
+      disableRechargeTransfer = true;
+      logger.e(
+          'Cash journal could not be restored; automatic transfers disabled: $e');
+    }
+  }
+
+  void resolveCashResult(bool success) {
+    if (!cashNeedsReview) throw StateError('No cash outcome awaiting review');
+    _recordCashResult(success);
+  }
+
+  void _recordCashResult(bool success) {
+    final pending = pendingCashResult;
+    if (pending == null || pending.isSuccess != null) {
+      throw StateError('No cash outcome awaiting review');
+    }
+    pending.isSuccess = success;
+    if (success) {
+      cashSuccessCnt++;
+      final id = pending.task.withdrawalsId!;
+      if (withdrawalsIds.add(id)) withdrawalsIdSeq.add(id);
+      if (withdrawalsIdSeq.length > withdrawalsIdsMaxLen) {
+        withdrawalsIds.remove(withdrawalsIdSeq.removeAt(0));
+      }
+    } else {
+      cashFailCnt++;
+    }
+    _saveCashState();
+  }
+
   int transferSuccessCnt = 0;
   int transferFailCnt = 0;
 
@@ -93,7 +169,9 @@ class AccountData implements Account {
     this.disableCash = true,
     this.disableRechargeTransfer = true,
     this.showDetail = false,
-  });
+  }) {
+    _restoreCashState();
+  }
 
   Map<String, dynamic> restore() {
     return {
@@ -158,6 +236,7 @@ class AccountData implements Account {
       token: json['send_token'],
       fullName: json['send_fullName'],
     );
+    _restoreCashState();
   }
 
   get isWmtMfsInvalid {
@@ -240,12 +319,17 @@ class AccountData implements Account {
   final dm = DataManager();
 
   update(VoidCallback? dataUpdated, ValueChanged<LogItem> onLogged) async {
-    if (isWmtMfsInvalid) return;
-    if (isAuthInvidWithReport) return;
     if (isUpdating) return;
+    final cashWasPending = pendingCashResult != null;
 
     try {
       isUpdating = true;
+      if (pendingCashResult != null &&
+          !cashNeedsReview &&
+          DateTime.now().difference(_lastCashCallbackAttempt).inSeconds >= 20) {
+        await _reportSendMoneySuccess(dataUpdated, onLogged);
+      }
+      if (isWmtMfsInvalid || isAuthInvidWithReport) return;
       if (!disableReport &&
           DateTime.now().difference(lastUpdateTime).inSeconds >=
               dm.orderRefreshTime) {
@@ -254,7 +338,10 @@ class AccountData implements Account {
         logger.i('end get orders, phone: $phoneNumber');
       }
 
-      if (!disableCash &&
+      if (!cashWasPending &&
+          !_cashStateUnavailable &&
+          pendingCashResult == null &&
+          !disableCash &&
           DateTime.now().difference(lastGetCashListTime).inSeconds >=
               dm.gettingCashListRefreshTime) {
         logger.i('start get cash list, phone: $phoneNumber');
@@ -267,7 +354,10 @@ class AccountData implements Account {
         logger.i('end get cash list, phone: $phoneNumber');
       }
 
-      if (dm.openRechargeTransfer &&
+      if (!cashWasPending &&
+          !_cashStateUnavailable &&
+          pendingCashResult == null &&
+          dm.openRechargeTransfer &&
           !disableRechargeTransfer &&
           DateTime.now().difference(lastRechargeTransferTime).inSeconds >=
               dm.rechargeTransferRefreshTime) {
@@ -316,9 +406,9 @@ class AccountData implements Account {
       }
     } catch (e, stack) {
       logger.e(e, stackTrace: stack);
+    } finally {
+      isUpdating = false;
     }
-
-    isUpdating = false;
   }
 
   reopenReport() async {
@@ -403,39 +493,51 @@ class AccountData implements Account {
     dataUpdated?.call();
   }
 
-  _reportSendMoneySuccess(
-    GetCashListResponseDataList cell,
-    bool isSuccess,
+  Future<bool> _reportSendMoneySuccess(
     VoidCallback? dataUpdated,
     ValueChanged<LogItem> onLogged,
   ) async {
-    final ret = await BackendSender.reportSendMoneySuccess(
-      platformUrl: platformUrl,
-      platformName: platformName,
-      platformKey: platformKey,
-      phoneNumber: phoneNumber,
-      destNumber: cell.cashAccount!,
-      money: '${cell.money}',
-      withdrawalsId: '${cell.withdrawalsId}',
-      isSuccess: isSuccess,
-      httpRequestTimeoutSeconds: Config.httpRequestTimeoutSeconds,
-      dataUpdated: dataUpdated,
-      // onLogged: onLogged,
-    );
-    if (ret) {
-      cashSuccessCnt++;
-    } else {
-      cashFailCnt++;
+    final pending = pendingCashResult;
+    if (pending == null || pending.isSuccess == null) return false;
+    final cell = pending.task;
+    final isSuccess = pending.isSuccess!;
+    _lastCashCallbackAttempt = DateTime.now();
+    var ret = false;
+    try {
+      ret = await BackendSender.reportSendMoneySuccess(
+        platformUrl: platformUrl,
+        platformName: platformName,
+        platformKey: platformKey,
+        phoneNumber: phoneNumber,
+        destNumber: cell.cashAccount!,
+        money: '${cell.money}',
+        withdrawalsId: '${cell.withdrawalsId}',
+        isSuccess: isSuccess,
+        httpRequestTimeoutSeconds: Config.httpRequestTimeoutSeconds,
+        dataUpdated: dataUpdated,
+        requireAcknowledgement: true,
+        // onLogged: onLogged,
+      );
+    } catch (e) {
+      logger.w('Cash-result callback failed; payment will not repeat: $e');
+    }
+    if (ret && identical(pendingCashResult, pending)) {
+      pendingCashResult = null;
+      _saveCashState();
     }
     onLogged(LogItem(
-      type: LogItemType.send,
+      type: ret ? LogItemType.info : LogItemType.err,
       platformName: platformName,
       platformKey: platformKey,
       phone: phoneNumber,
       time: DateTime.now(),
-      content: 'dest phone number: ${cell.cashAccount}, amount: ${cell.money}'
-          ', report ret: $ret',
+      content:
+          'cash result: withdrawalsId=${cell.withdrawalsId}, success=$isSuccess'
+          ', callback acknowledged=$ret, reason=${pending.reason}'
+          '${ret ? '' : '; only the callback will be retried, not the payment'}',
     ));
+    dataUpdated?.call();
+    return ret;
   }
 
   _reportTransferSuccess(
@@ -478,11 +580,23 @@ class AccountData implements Account {
   Future<Tuple2<bool, String>> _sendingMoney(
     String receiverAccount,
     String amount,
-    ValueChanged<LogItem> onLogged,
-  ) async {
+    ValueChanged<LogItem> onLogged, {
+    bool Function()? canSubmit,
+  }) async {
+    try {
+      receiverAccount = Sender.normalizeReceiverAccount(receiverAccount);
+    } on FormatException catch (e) {
+      return Tuple2(false, e.message.toString());
+    }
+    final parsedAmount = double.tryParse(amount);
+    if (parsedAmount == null || !parsedAmount.isFinite || parsedAmount <= 0) {
+      return const Tuple2(
+          false, 'Invalid transfer amount; payment was not submitted');
+    }
     if ((await sender.checkAccount(phoneNumber, receiverAccount)).item2 ==
         false) {
-      return const Tuple2(false, '');
+      return const Tuple2(
+          false, 'Recipient verification failed; payment was not submitted');
     }
 
     final note = 'n${receiverAccount.substring(4)}';
@@ -491,7 +605,11 @@ class AccountData implements Account {
         phoneNumber, receiverAccount, amount, note);
     logger.i('preCheckoutTransferToAccount ret: ${ret.item1}, ${ret.item2}');
     if (ret.item1 == false) {
-      return const Tuple2(false, '');
+      return Tuple2(false, ret.item2);
+    }
+    if (canSubmit != null && !canSubmit()) {
+      return const Tuple2(
+          false, 'Automatic cash was stopped before payment submission');
     }
     final prepayId = ret.item2;
     final ret1 = await sender.transferToAccount(
@@ -521,7 +639,8 @@ class AccountData implements Account {
       );
     }
 
-    return Tuple2(ret1, '');
+    return Tuple2(ret1,
+        ret1 ? '' : 'Bank rejected payment; see payment response code in logs');
   }
 
   final withdrawalsIds = <String>{};
@@ -606,6 +725,7 @@ class AccountData implements Account {
 
     try {
       for (final cell in cashList) {
+        if (disableCash || pendingCashResult != null) return;
         if (isWmtMfsInvalid) return;
 
         if (cell.cashAccount == null) continue;
@@ -615,8 +735,36 @@ class AccountData implements Account {
         if (withdrawalsId.isEmpty) continue;
         if (withdrawalsIds.contains(withdrawalsId)) continue;
 
-        final ret =
-            await _sendingMoney(cell.cashAccount!, '${cell.money}', onLogged);
+        final pending = PendingCashResult(
+          GetCashListResponseDataList.fromJson(cell.toJson()),
+          reason:
+              'Interrupted transfer; verify bank history before deciding the outcome',
+        );
+        pendingCashResult = pending;
+        _cashTransferActive = true;
+        // Journal before any bank request so a restart cannot blindly repeat payment.
+        _saveCashState();
+        dataUpdated?.call();
+        late Tuple2<bool, String> ret;
+        try {
+          ret = await _sendingMoney(
+              cell.cashAccount!, '${cell.money}', onLogged,
+              canSubmit: () =>
+                  !disableCash && identical(pendingCashResult, pending));
+        } on CashPaymentOutcomeUnknown catch (e) {
+          pendingCashResult!.reason = e.message;
+          disableCash = true;
+          disableRechargeTransfer = true;
+          _saveCashState();
+          onLogged(_getLogItem(
+              type: LogItemType.err,
+              content:
+                  'Cash outcome unknown: withdrawalsId=$withdrawalsId; ${e.message}. Verify bank history and review the result; no failure callback or automatic retry.'));
+          return;
+        }
+        pendingCashResult!.reason = ret.item2;
+        _recordCashResult(ret.item1);
+        dataUpdated?.call();
 
         if (ret.item1) {
           onLogged(
@@ -630,22 +778,15 @@ class AccountData implements Account {
             _getLogItem(
               type: LogItemType.err,
               content: 'send money err.receiverMsisdn: ${cell.cashAccount}'
-                  ', money: ${cell.money}',
+                  ', money: ${cell.money}, reason: ${ret.item2}',
             ),
           );
-          return;
         }
 
-        withdrawalsIds.add(withdrawalsId);
-        withdrawalsIdSeq.add(withdrawalsId);
-        if (withdrawalsIdSeq.isNotEmpty &&
-            withdrawalsIdSeq.length > withdrawalsIdsMaxLen) {
-          final firstId = withdrawalsIds.first;
-          withdrawalsIds.remove(firstId);
-          withdrawalsIdSeq.removeAt(0);
-        }
-
-        _reportSendMoneySuccess(cell, ret.item1, dataUpdated, onLogged);
+        _cashTransferActive = false;
+        final acknowledged =
+            await _reportSendMoneySuccess(dataUpdated, onLogged);
+        if (!acknowledged || !ret.item1) return;
         await Future.delayed(
             Duration(milliseconds: 2000 + _rand.nextInt(1500)));
       }
@@ -662,6 +803,7 @@ class AccountData implements Account {
         ),
       );
     } finally {
+      _cashTransferActive = false;
       dataUpdated?.call();
     }
   }

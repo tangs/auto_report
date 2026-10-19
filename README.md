@@ -2,6 +2,29 @@
 
 A new Flutter project.
 
+## KBZ Cash Transfers
+
+App version 2.6.19+98 uses KBZ protocol 5.9.1. Recipient lookup, pre-checkout,
+and payment use the same local-format phone number, including its leading zero.
+The backend task and withdrawals_id are kept unchanged.
+
+Confirmed bank failures increment Cash fail and send refund_notice type=3;
+confirmed successes increment Cash succ and send type=2. Callback delivery is
+tracked separately and cannot turn a failed transfer into a successful one.
+Pending callbacks retry every 20 seconds without repeating payment. Existing
+legacy empty 2xx acknowledgements remain supported; explicit business/HTTP
+errors keep the callback pending. Other banks retain their existing behavior.
+
+KBZ cash task identity, result, counters and recent successful IDs are saved
+locally before requests and outcome callbacks. Interrupted or unconfirmed
+payments pause new transfers and expose Review Result in the expanded account.
+Verify the actual bank history before choosing success or failure; failure can
+allow the backend to reissue payment. Receipt queries remain available. Do not
+clear app data or reinstall while a payment outcome is unresolved.
+
+Run flutter test --no-pub --concurrency=1 for offline regression tests. Bank
+responses and backend HTTP are mocked; tests never make real transfers.
+
 ## Getting Started
 
 This project is a starting point for a Flutter application.

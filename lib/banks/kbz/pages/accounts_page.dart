@@ -32,6 +32,48 @@ class AccountsPage extends StatefulWidget {
 class _AccountsPageState extends State<AccountsPage> {
   final _platformsCheckboxResults = <String, bool>{};
 
+  Future<void> _reviewCashResult(AccountData data) async {
+    final pending = data.pendingCashResult;
+    if (!data.cashNeedsReview || pending == null) return;
+    final result = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Verify Transfer Result'),
+        content: Text('Task: ${pending.task.withdrawalsId}\n'
+            'Recipient: ${pending.task.cashAccount}\nAmount: ${pending.task.money}\n\n'
+            '${pending.reason}\n\nCheck the bank transaction history before choosing. '
+            'Choosing failed may allow the server to reissue this payment.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Later')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Confirmed Failed')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Confirmed Successful')),
+        ],
+      ),
+    );
+    if (!mounted ||
+        result == null ||
+        !identical(data.pendingCashResult, pending) ||
+        !data.cashNeedsReview) {
+      return;
+    }
+    setState(() => data.resolveCashResult(result));
+    widget.onLogged(LogItem(
+        type: LogItemType.info,
+        platformName: data.platformName,
+        platformKey: data.platformKey,
+        phone: data.phoneNumber,
+        time: DateTime.now(),
+        content:
+            'Manually confirmed cash result: withdrawalsId=${pending.task.withdrawalsId}, success=$result; callback queued'));
+  }
+
   List<Widget> _buildList() {
     return widget.accountsData
         .where((data) => _platformsCheckboxResults[data.platformKey] ?? true)
@@ -173,20 +215,42 @@ class _AccountsPageState extends State<AccountsPage> {
             Switch(
               value: !data.disableCash,
               activeColor: Colors.red,
-              onChanged: (bool value) {
-                setState(() => data.disableCash = !value);
-                widget.onLogged(LogItem(
-                  type: LogItemType.info,
-                  platformName: data.platformName,
-                  platformKey: data.platformKey,
-                  phone: data.phoneNumber,
-                  time: DateTime.now(),
-                  content: '${value ? 'open' : 'close'} send money.',
-                ));
-              },
+              onChanged: data.cashNeedsReview || data.cashStateUnavailable
+                  ? null
+                  : (bool value) {
+                      setState(() => data.disableCash = !value);
+                      widget.onLogged(LogItem(
+                        type: LogItemType.info,
+                        platformName: data.platformName,
+                        platformKey: data.platformKey,
+                        phone: data.phoneNumber,
+                        time: DateTime.now(),
+                        content: '${value ? 'open' : 'close'} send money.',
+                      ));
+                    },
             ),
           ],
         ),
+        if (data.pendingCashResult != null || data.cashStateUnavailable)
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              Text(data.cashStateUnavailable
+                  ? 'Cash: journal unavailable; transfers blocked'
+                  : data.cashNeedsReview
+                      ? 'Cash: result awaiting verification'
+                      : data.pendingCashResult?.isSuccess == null
+                          ? 'Cash: payment in progress'
+                          : 'Cash: result callback pending'),
+              if (data.cashNeedsReview)
+                TextButton.icon(
+                  onPressed: () => _reviewCashResult(data),
+                  icon: const Icon(Icons.fact_check_outlined),
+                  label: const Text('Review Result'),
+                ),
+            ],
+          ),
         Row(
           children: [
             RichText(

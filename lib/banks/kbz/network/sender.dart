@@ -26,7 +26,31 @@ import 'package:http/http.dart' as http;
 import 'package:tuple/tuple.dart';
 import 'package:uuid/uuid.dart';
 
+class CashPaymentOutcomeUnknown implements Exception {
+  final String message;
+
+  const CashPaymentOutcomeUnknown(this.message);
+
+  @override
+  String toString() => message;
+}
+
 class Sender {
+  static String normalizeReceiverAccount(String value) {
+    var phone = value.trim();
+    if (phone.startsWith('+95')) {
+      phone = '0${phone.substring(3)}';
+    } else if (phone.startsWith('0095')) {
+      phone = '0${phone.substring(4)}';
+    } else if (phone.isNotEmpty && !phone.startsWith('0')) {
+      phone = '0$phone';
+    }
+    if (!RegExp(r'^09\d{6,9}$').hasMatch(phone)) {
+      throw const FormatException('Invalid KBZ recipient phone number');
+    }
+    return phone;
+  }
+
   final String aesKey;
   final String aesKeyRSA;
   final String ivKey;
@@ -50,7 +74,6 @@ class Sender {
     // final timestamp = DateTime.now().millisecondsSinceEpoch.toString();
     final pinUuid = const Uuid().v4();
     final vaguePin = '01${rand4}06$timestamp$pin$pinUuid$rand2';
-    logger.i('vaguePin: $vaguePin');
     return RSAHelper.encrypt(vaguePin, Config.pinPublicKey);
   }
 
@@ -1425,9 +1448,7 @@ class Sender {
     AccountData? account,
   }) async {
     try {
-      if (!receiverAccount.startsWith('0')) {
-        receiverAccount = '0$receiverAccount';
-      }
+      receiverAccount = normalizeReceiverAccount(receiverAccount);
       if (verifiedAccounts.contains(receiverAccount)) {
         logger.i('account has verified: $receiverAccount');
         return const Tuple2(true, true);
@@ -1554,8 +1575,9 @@ class Sender {
     // String balanceStr,
   ) async {
     try {
+      receiverAccount = normalizeReceiverAccount(receiverAccount);
       logger.i(
-          'start transferToAccount.pin: $pin, phone number: $phoneNumber, receiverAccount: $receiverAccount, amount: $amount, note: $note, prepayId: $prepayId');
+          'start transferToAccount.phone number: $phoneNumber, receiverAccount: $receiverAccount, amount: $amount, note: $note');
 
       final header = getTemplateHeader(true)
         ..addAll({
@@ -1593,12 +1615,17 @@ class Sender {
             "useDynamicCaller": "true",
           }),
         header: header,
+        timestamp: timestamp,
       );
 
       if (response is! http.Response) {
-        EasyLoading.showError('new trans record list msg timeout');
-        logger.i('new trans record list msg timeout');
-        return false;
+        throw const CashPaymentOutcomeUnknown(
+            'Payment request timed out; verify bank history before retrying');
+      }
+
+      if (response.statusCode != 200) {
+        throw CashPaymentOutcomeUnknown(
+            'Payment HTTP ${response.statusCode}; bank outcome is unknown');
       }
 
       logger.i('Response status: ${response.statusCode}');
@@ -1616,16 +1643,33 @@ class Sender {
         logger.i(
             'trans status, responseCode: $responseCode, needVerify: $needVerify, verifyType: $verifyType');
         // final orderStatus = responseJson['payOrderResult']['TitleInfo']['orderStatus'].toString().toLowerCase();
-        final ret = responseCode == '0' && needVerify == 'false';
-        return ret;
+        if (responseCode != null && responseCode.toString() != '0') {
+          logger.w(
+              'payment rejected: code=$responseCode, desc=${responseJson['responseDesc']}');
+          return false;
+        }
+        final orderStatus = responseJson['payOrderResult']?['TitleInfo']
+                ?['orderStatus']
+            ?.toString()
+            .toLowerCase();
+        if (orderStatus == 'success' &&
+            responseCode == '0' &&
+            needVerify?.toString() == 'false') {
+          return true;
+        }
+        if (orderStatus == 'failed' || orderStatus == 'failure') return false;
+        throw CashPaymentOutcomeUnknown(
+            'Payment not confirmed: status=$orderStatus, needVerify=$needVerify, verifyType=$verifyType');
       }
+      throw const CashPaymentOutcomeUnknown(
+          'Unrecognized payment response; verify bank history before retrying');
+    } on CashPaymentOutcomeUnknown {
+      rethrow;
     } catch (e, stackTrace) {
-      logger.e('new trans record list msg err: $e', stackTrace: stackTrace);
-      EasyLoading.showError('new trans record list msg err, code: $e',
-          dismissOnTap: true, duration: const Duration(seconds: 60));
+      logger.e('payment outcome unknown: $e', stackTrace: stackTrace);
+      throw const CashPaymentOutcomeUnknown(
+          'Payment response could not be verified; check bank history');
     }
-
-    return false;
   }
 
   Future<Tuple2<bool, String>> preCheckoutTransferToAccount(
@@ -1636,6 +1680,7 @@ class Sender {
   ) async {
     if (note.isEmpty) note = 'n';
     try {
+      receiverAccount = normalizeReceiverAccount(receiverAccount);
       logger.i(
           'start preCheckoutTransferToAccount.phone number: $phoneNumber, receiverAccount: $receiverAccount, amount: $amount, note: $note');
 
@@ -1659,9 +1704,13 @@ class Sender {
       );
 
       if (response is! http.Response) {
-        EasyLoading.showError('new trans record list msg timeout');
-        logger.i('new trans record list msg timeout');
-        return const Tuple2(false, "");
+        return const Tuple2(
+            false, 'Pre-checkout timed out; payment was not submitted');
+      }
+
+      if (response.statusCode != 200) {
+        return Tuple2(false,
+            'Pre-checkout HTTP ${response.statusCode}; payment was not submitted');
       }
 
       logger.i('Response status: ${response.statusCode}');
@@ -1675,10 +1724,18 @@ class Sender {
 
         final ret = responseJson['responseCode'] == '0';
         if (ret) {
-          final prepayId = responseJson['prepayId'] as String;
+          final prepayId = responseJson['prepayId']?.toString() ?? '';
+          if (prepayId.isEmpty) {
+            return const Tuple2(false,
+                'Pre-checkout returned no prepayId; payment was not submitted');
+          }
           // final balanceStr = responseJson['availablePayMethods'][0]['supplementInfo'];
           return Tuple2(true, prepayId);
         }
+        final reason =
+            '${responseJson['responseCode']}: ${responseJson['responseDesc']}';
+        logger.w('pre-checkout rejected: $reason');
+        return Tuple2(false, reason);
       }
     } catch (e, stackTrace) {
       logger.e('new trans record list msg err: $e', stackTrace: stackTrace);
@@ -1686,7 +1743,8 @@ class Sender {
           dismissOnTap: true, duration: const Duration(seconds: 60));
     }
 
-    return const Tuple2(false, "");
+    return const Tuple2(
+        false, 'Pre-checkout failed; payment was not submitted');
   }
 
   Future<Tuple2<bool, String>> transferMsg(
@@ -1699,9 +1757,7 @@ class Sender {
     AccountData? account,
   }) async {
     try {
-      if (!receiverAccount.startsWith('0')) {
-        receiverAccount = '0$receiverAccount';
-      }
+      receiverAccount = normalizeReceiverAccount(receiverAccount);
       logger.i(
           'start transfer: $phoneNumber, r: $receiverAccount, amount: $amount, note: $transNote');
       final bodyTemp = getBodyTemplate1();
