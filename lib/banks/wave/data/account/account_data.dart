@@ -741,11 +741,7 @@ class AccountData implements Account {
   Future<String?> _generateToken() async {
     logger.i('get token start.');
     logger.i('Phone number: $phoneNumber');
-    final url = Uri.https(Config.host, 'wmt-mfs-otp/security-token', {
-      'msisdn': phoneNumber,
-    });
-    // final url = Uri.https(
-    //     Config.host, 'security-sys/get-security-token');
+    final url = Config.securityTokenUri;
     final headers =
         Config.getHeaders(
           deviceid: deviceId,

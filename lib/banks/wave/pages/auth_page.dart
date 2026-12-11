@@ -301,10 +301,7 @@ class _AuthPageState extends State<AuthPage> {
   Future<String?> _generateToken() async {
     logger.i('get token start.');
     logger.i('Phone number: $_phoneNumber');
-    // final url = Uri.https(
-    //     Config.host, 'wmt-mfs-otp/security-token', {'msisdn': '$_phoneNumber'});
-    final url = Uri.https(Config.host, 'v3/wmt-mfs-otp/security-token',
-        {'msisdn': '$_phoneNumber'});
+    final url = Config.securityTokenUri;
     final headers = Config.getHeaders(
         deviceid: _deviceId, model: _model, osversion: _osVersion)
       ..addAll({

@@ -94,6 +94,10 @@ w8UsJovG2xCw3FHr3Qzl1XRMb19BwYflGgikMbIfAsWhRHC1Gg==''';
 
   static const host = 'api.wavemoney.io:8100';
 
+  // Confirmed by WavePay 2.7.1 native request logs.
+  static Uri get securityTokenUri =>
+      Uri.https('app.wavemoney.io', '/v3/wmt-mfs-otp/security-token');
+
   static const fingerprint =
       '87EC104C0FFBB8E749CD59D9C64851441B38D1C13C9746DC124BB9E71E66DCB9';
   static const appid = 'mm.com.wavemoney.wavepay';

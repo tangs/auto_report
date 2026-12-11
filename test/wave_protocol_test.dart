@@ -1,8 +1,23 @@
 import 'package:auto_report/banks/wave/config/config.dart';
 import 'package:auto_report/banks/wave/pages/accounts_page.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:auto_report/banks/wave/data/proto/response/generate_otp_response.dart';
 
 void main() {
+  test('security token endpoint matches captured native request without query', () {
+    expect(Config.securityTokenUri.scheme, 'https');
+    expect(Config.securityTokenUri.host, 'app.wavemoney.io');
+    expect(Config.securityTokenUri.port, 443);
+    expect(Config.securityTokenUri.path, '/v3/wmt-mfs-otp/security-token');
+    expect(Config.securityTokenUri.hasQuery, isFalse);
+    final response = GeneralResponse.fromJson({
+      'responseMap': {'securityCounter': 'test-counter'},
+      'message': 'test-message',
+      'statusCode': 'test-status',
+    });
+    expect(response.responseMap?.securityCounter, 'test-counter');
+  });
+
   test('Wave native requests use the 2.7.1 protocol metadata', () {
     final headers = Config.getHeaders(
       deviceid: 'test-device',

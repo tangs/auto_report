@@ -7,14 +7,16 @@ A new Flutter project.
 Wave request headers and transaction-history WebView requests use version
 2.7.1 (versionCode 1473), matching the local WavePay 2.7.1 APK. Static
 comparison confirms the login, wallet-balance, beneficiary and transfer paths
-exist in that APK. This does not establish end-to-end protocol compatibility:
-the new Flutter transfer flow references a different security-token endpoint,
-and its method and payload have not been verified. Do not use real transfers
-as a compatibility test.
+exist in that APK. Captured native request logs confirm security-token retrieval
+uses GET https://app.wavemoney.io/v3/wmt-mfs-otp/security-token without query
+parameters; auth and transfer token retrieval now share this URI. Its response
+contains responseMap.securityCounter as a string. Dart's payment submission
+request was not captured by the native logger, so complete transfer protocol
+compatibility remains unverified. Do not use real transfers as a compatibility test.
 
 ## KBZ Cash Transfers
 
-App version 2.6.20+99 uses KBZ protocol 5.9.1. Recipient lookup, pre-checkout,
+App version 2.6.21+100 uses KBZ protocol 5.9.1. Recipient lookup, pre-checkout,
 and payment use the same local-format phone number, including its leading zero.
 The backend task and withdrawals_id are kept unchanged.
 
