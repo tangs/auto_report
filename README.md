@@ -2,9 +2,19 @@
 
 A new Flutter project.
 
+## Wave protocol metadata
+
+Wave request headers and transaction-history WebView requests use version
+2.7.1 (versionCode 1473), matching the local WavePay 2.7.1 APK. Static
+comparison confirms the login, wallet-balance, beneficiary and transfer paths
+exist in that APK. This does not establish end-to-end protocol compatibility:
+the new Flutter transfer flow references a different security-token endpoint,
+and its method and payload have not been verified. Do not use real transfers
+as a compatibility test.
+
 ## KBZ Cash Transfers
 
-App version 2.6.19+98 uses KBZ protocol 5.9.1. Recipient lookup, pre-checkout,
+App version 2.6.20+99 uses KBZ protocol 5.9.1. Recipient lookup, pre-checkout,
 and payment use the same local-format phone number, including its leading zero.
 The backend task and withdrawals_id are kept unchanged.
 

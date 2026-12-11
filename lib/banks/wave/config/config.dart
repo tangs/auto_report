@@ -99,8 +99,8 @@ w8UsJovG2xCw3FHr3Qzl1XRMb19BwYflGgikMbIfAsWhRHC1Gg==''';
   static const appid = 'mm.com.wavemoney.wavepay';
   static const userlanguage = 'en';
   static const acceptEncoding = 'gzip, deflate, br';
-  static const versioncode = '1470';
-  static const appversion = '2.6.1';
+  static const versioncode = '1473';
+  static const appversion = '2.7.1';
 
   // static const deviceid = 'fd701ebde3dcc9342ab647f5b5800f76ba3a7b5d';
   static var device = '';

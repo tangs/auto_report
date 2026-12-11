@@ -117,7 +117,7 @@ class WaveTnxHistoryWebClient {
         );
       }
       await controller.runJavaScript(
-        _buildFetchJs(
+        buildFetchJs(
           bridgeName: 'TnxBridge',
           requestId: requestId,
           deviceId: deviceId,
@@ -272,7 +272,8 @@ class WaveTnxHistoryWebClient {
     result['retryAfterSeconds'] = _cloudflareCooldown.inSeconds;
   }
 
-  static String _buildFetchJs({
+  @visibleForTesting
+  static String buildFetchJs({
     String bridgeName = 'TnxBridge',
     int requestId = 0,
     required String deviceId,
@@ -302,8 +303,8 @@ class WaveTnxHistoryWebClient {
       "fingerprint": "87EC104C0FFBB8E749CD59D9C64851441B38D1C13C9746DC124BB9E71E66DCB9",
       "appId": "mm.com.wavemoney.wavepay",
       "userLanguage": "en",
-      "versionCode": "1470",
-      "appVersion": "2.6.1",
+      "versionCode": "${Config.versioncode}",
+      "appVersion": "${Config.appversion}",
       "deviceId": "$cleanDeviceId",
       "device": "$cleanDevice",
       "product": "$cleanProduct",
