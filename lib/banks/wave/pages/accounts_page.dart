@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:auto_report/banks/wave/config/config.dart';
 import 'package:auto_report/banks/wave/data/account/account_data.dart';
+import 'package:auto_report/banks/wave/widgets/test_cash_button.dart';
 import 'package:auto_report/model/data/log/log_item.dart';
 import 'package:auto_report/manager/data_manager.dart';
 import 'package:auto_report/proto/report/response/get_platforms_response.dart';
@@ -668,13 +669,19 @@ class _AccountsPageState extends State<AccountsPage> {
         ],
       ),
       children: [
-        Row(
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            const Icon(Icons.phone_android_sharp),
-            Text(data.phoneNumber),
-            const Spacer(),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.phone_android_sharp),
+                Text(data.phoneNumber)
+              ],
+            ),
             Text('Balance: ${data.balance?.toString() ?? '??'}'),
-            const Padding(padding: EdgeInsets.only(left: 10)),
             // OutlinedButton(
             //   onPressed: (isUpdatingBalance || invalid)
             //       ? null
@@ -682,11 +689,26 @@ class _AccountsPageState extends State<AccountsPage> {
             //           () => setState(() => data = data), widget.onLogged),
             //   child: Text(isUpdatingBalance ? 'updating' : 'update'),
             // )
-            OutlinedButton(
-              onPressed: (isUpdatingBalance || invalid)
-                  ? null
-                  : () => data.updateBalance(),
-              child: Text(isUpdatingBalance ? 'updating' : 'update'),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                OutlinedButton(
+                  onPressed:
+                      (isUpdatingBalance || data.isTestingCash || invalid)
+                          ? null
+                          : () => data.updateBalance(),
+                  child: Text(isUpdatingBalance ? 'updating' : 'update'),
+                ),
+                const SizedBox(width: 8),
+                WaveTestCashButton(
+                  key: ObjectKey(data),
+                  account: data,
+                  onLogged: widget.onLogged,
+                  onDataUpdated: () {
+                    if (mounted) setState(() {});
+                  },
+                ),
+              ],
             ),
           ],
         ),

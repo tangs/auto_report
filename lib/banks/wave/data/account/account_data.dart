@@ -65,6 +65,52 @@ class AccountData implements Account {
   // var isGettingCashList = false;
   // var isRechargeTransfer = false;
   var isUpdating = false;
+  bool isTestingCash = false;
+
+  static const testCashRecipient = '09687105482';
+  static const testCashAmount = '1';
+  static const testCashNote = '1';
+
+  Future<Tuple2<bool, String?>> testCash({
+    required ValueChanged<LogItem> onLogged,
+    VoidCallback? dataUpdated,
+  }) async {
+    if (isUpdating || isUpdatingBalance || isTestingCash) {
+      return const Tuple2(false, '账号正在处理其他请求，请稍后再试。');
+    }
+    if (needRemove || isWmtMfsInvalid || isAuthInvidWithReport) {
+      return const Tuple2(false, '账号状态无效，请重新登录后再试。');
+    }
+    isTestingCash = true;
+    isUpdating = true;
+    try {
+      dataUpdated?.call();
+      final result = await sendingMoney(
+        account: testCashRecipient,
+        money: testCashAmount,
+        note: testCashNote,
+        onLogged: onLogged,
+      );
+      onLogged(_getLogItem(
+        type: result.item1 ? LogItemType.send : LogItemType.err,
+        content:
+            'Test Cash: recipient=$testCashRecipient, amount=$testCashAmount, '
+            'note=$testCashNote, success=${result.item1}, result=${result.item2}',
+      ));
+      if (result.item1) {
+        lastUpdateBalanceTime = DateTime.fromMicrosecondsSinceEpoch(0);
+      }
+      return result;
+    } catch (error) {
+      final message = 'Test Cash 请求异常，请先核对 History 中的实际结果：$error';
+      onLogged(_getLogItem(type: LogItemType.err, content: message));
+      return Tuple2(false, message);
+    } finally {
+      isTestingCash = false;
+      isUpdating = false;
+      dataUpdated?.call();
+    }
+  }
 
   var lastUpdateTime = DateTime.fromMicrosecondsSinceEpoch(0);
   var lastGetCashListTime = DateTime.fromMicrosecondsSinceEpoch(0);
@@ -882,6 +928,7 @@ class AccountData implements Account {
   Future<Tuple2<bool, String?>> sendingMoney({
     required String account,
     required String money,
+    String note = '',
     required ValueChanged<LogItem> onLogged,
     VoidCallback? dataUpdated,
   }) async {
@@ -923,7 +970,7 @@ class AccountData implements Account {
       'receiverMsisdn': account,
       'amount': money,
       'pin': pin1,
-      'note': '',
+      'note': note,
     };
 
     logger.i('cash: $formData');
@@ -971,7 +1018,8 @@ class AccountData implements Account {
         }
       }
       final errMsg =
-          'send money err, code: ${response.statusCode}, msg: $resBody';
+          'send money err, HTTP ${response.statusCode}, '
+          'code: ${resBody.codeStatus ?? "unknown"}, msg: ${resBody.message ?? "unknown"}';
       EasyLoading.showToast(errMsg);
       if (response.statusCode == 401) {
         isWmtMfsInvalid = true;
