@@ -3,6 +3,12 @@ import 'package:auto_report/model/data/log/log_item.dart';
 import 'package:flutter/material.dart';
 
 class WaveTestCashButton extends StatefulWidget {
+  // Re-enable for manual testing with --dart-define=WAVE_TEST_CASH=true.
+  static const showInAccounts = bool.fromEnvironment(
+    'WAVE_TEST_CASH',
+    defaultValue: false,
+  );
+
   final AccountData account;
   final ValueChanged<LogItem> onLogged;
   final VoidCallback? onDataUpdated;

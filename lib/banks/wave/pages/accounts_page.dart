@@ -699,15 +699,17 @@ class _AccountsPageState extends State<AccountsPage> {
                           : () => data.updateBalance(),
                   child: Text(isUpdatingBalance ? 'updating' : 'update'),
                 ),
-                const SizedBox(width: 8),
-                WaveTestCashButton(
-                  key: ObjectKey(data),
-                  account: data,
-                  onLogged: widget.onLogged,
-                  onDataUpdated: () {
-                    if (mounted) setState(() {});
-                  },
-                ),
+                if (WaveTestCashButton.showInAccounts) ...[
+                  const SizedBox(width: 8),
+                  WaveTestCashButton(
+                    key: ObjectKey(data),
+                    account: data,
+                    onLogged: widget.onLogged,
+                    onDataUpdated: () {
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                ],
               ],
             ),
           ],
