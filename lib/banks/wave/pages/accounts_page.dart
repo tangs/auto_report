@@ -410,28 +410,9 @@ class _AccountsPageState extends State<AccountsPage> {
   void initState() {
     super.initState();
 
-    _ensureSingleActiveReceiveAccount();
     controller = WebViewController();
     WaveTnxHistoryWebClient.attachController(controller);
     unawaited(_initializeWebView());
-  }
-
-  void _ensureSingleActiveReceiveAccount() {
-    var hasActiveAccount = false;
-    for (final account in widget.accountsData) {
-      if (account.needRemove || account.disableReport) {
-        continue;
-      }
-      if (!hasActiveAccount) {
-        hasActiveAccount = true;
-        continue;
-      }
-      account.disableReport = true;
-      logger.i(
-        'disabled duplicate receive money account, '
-        'phone: ${account.phoneNumber}',
-      );
-    }
   }
 
   Future<void> _initializeWebView() async {
@@ -744,29 +725,6 @@ class _AccountsPageState extends State<AccountsPage> {
               value: !data.disableReport,
               activeColor: Colors.red,
               onChanged: (bool value) {
-                if (value) {
-                  final hasOtherActiveAccount = widget.accountsData.any(
-                    (account) =>
-                        !identical(account, data) &&
-                        !account.needRemove &&
-                        !account.disableReport,
-                  );
-                  if (hasOtherActiveAccount) {
-                    ScaffoldMessenger.of(context)
-                      ..hideCurrentSnackBar()
-                      ..showSnackBar(
-                        const SnackBar(
-                          content: Text('只能激活一个账号的 Receive money'),
-                        ),
-                      );
-                    logger.i(
-                      'receive money activation rejected, '
-                      'phone: ${data.phoneNumber}',
-                    );
-                    return;
-                  }
-                }
-
                 setState(() => data.disableReport = !value);
                 if (!value) {
                   data.reopenReport();
