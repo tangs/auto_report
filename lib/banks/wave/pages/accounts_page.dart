@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:auto_report/banks/wave/config/config.dart';
 import 'package:auto_report/banks/wave/data/account/account_data.dart';
 import 'package:auto_report/banks/wave/widgets/test_cash_button.dart';
+import 'package:auto_report/banks/wave/widgets/device_actions.dart';
 import 'package:auto_report/model/data/log/log_item.dart';
 import 'package:auto_report/manager/data_manager.dart';
 import 'package:auto_report/proto/report/response/get_platforms_response.dart';
@@ -381,6 +382,7 @@ class AccountsPage extends StatefulWidget {
 
   final ValueChanged<AccountData> onRemoved;
   final ReLoginCallback onReLogin;
+  final VoidCallback? onDataUpdated;
   final ValueChanged<LogItem> onLogged;
 
   const AccountsPage({
@@ -389,6 +391,7 @@ class AccountsPage extends StatefulWidget {
     required this.platforms,
     required this.onRemoved,
     required this.onReLogin,
+    this.onDataUpdated,
     required this.onLogged,
   });
 
@@ -675,7 +678,7 @@ class _AccountsPageState extends State<AccountsPage> {
               children: [
                 OutlinedButton(
                   onPressed:
-                      (isUpdatingBalance || data.isTestingCash || invalid)
+                      (isUpdatingBalance || data.isTestingCash || data.isManagingDevices || invalid)
                           ? null
                           : () => data.updateBalance(),
                   child: Text(isUpdatingBalance ? 'updating' : 'update'),
@@ -694,6 +697,21 @@ class _AccountsPageState extends State<AccountsPage> {
               ],
             ),
           ],
+        ),
+        WaveDeviceActions(
+          key: ObjectKey(data),
+          account: data,
+          onLogged: widget.onLogged,
+          onDataUpdated: () {
+            widget.onDataUpdated?.call();
+            if (mounted) setState(() {});
+          },
+          onReLogin: () => widget.onReLogin(
+            phoneNumber: data.phoneNumber,
+            pin: data.pin,
+            token: data.token,
+            remark: data.remark,
+          ),
         ),
         Row(
           children: [
@@ -896,7 +914,7 @@ class _AccountsPageState extends State<AccountsPage> {
         Visibility(
           visible: invalid,
           child: OutlinedButton(
-            onPressed: () => widget.onReLogin(
+            onPressed: data.isManagingDevices ? null : () => widget.onReLogin(
               phoneNumber: data.phoneNumber,
               pin: data.pin,
               token: data.token,
@@ -911,7 +929,7 @@ class _AccountsPageState extends State<AccountsPage> {
               child: IconButton(
                 color: Colors.red,
                 icon: const Icon(Icons.delete_forever),
-                onPressed: () {
+                onPressed: data.isManagingDevices ? null : () {
                   showDialog(
                     context: context,
                     builder: (BuildContext context) {

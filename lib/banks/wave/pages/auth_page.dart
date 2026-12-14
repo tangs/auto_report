@@ -1358,6 +1358,7 @@ class _AuthPageState extends State<AuthPage> {
                           pin: _pin!,
                           authCode: _otpCode ?? '000000',
                           wmtMfs: _wmtMfs!,
+                          agentId: _agentId,
                           isWmtMfsInvalid: false,
                           deviceId: _deviceId,
                           model: _model,

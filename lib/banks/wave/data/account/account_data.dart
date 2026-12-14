@@ -6,6 +6,7 @@ import 'package:auto_report/banks/wave/config/config.dart';
 import 'package:auto_report/banks/wave/data/account/histories_response.dart';
 import 'package:auto_report/banks/wave/pages/accounts_page.dart';
 import 'package:auto_report/banks/wave/utils/wave_crypto.dart';
+import 'package:auto_report/banks/wave/network/device_client.dart';
 import 'package:auto_report/container/limit_set.dart';
 import 'package:auto_report/manager/data_manager.dart';
 import 'package:auto_report/banks/wave/data/proto/response/cash/send_money_response.dart';
@@ -38,6 +39,7 @@ class AccountData implements Account {
   late String pin;
   late String authCode;
   late String wmtMfs;
+  int? agentId;
 
   late String deviceId;
   late String model;
@@ -66,6 +68,73 @@ class AccountData implements Account {
   // var isRechargeTransfer = false;
   var isUpdating = false;
   bool isTestingCash = false;
+  bool isManagingDevices = false;
+
+  Future<T> manageWaveDevices<T>(Future<T> Function() action) async {
+    if (isUpdating || isUpdatingBalance || isTestingCash || isManagingDevices) {
+      throw const WaveDeviceException('账号正在处理其他请求，请稍后再试。');
+    }
+    if (needRemove || isWmtMfsInvalid || wmtMfs.isEmpty) {
+      throw const WaveDeviceException('账号状态无效，请重新登录后再试。');
+    }
+    isManagingDevices = true;
+    try {
+      return await action();
+    } on WaveDeviceException catch (error) {
+      if (error.outcomeUnknown) _pauseWaveTasks();
+      rethrow;
+    } finally {
+      isManagingDevices = false;
+    }
+  }
+
+  WaveDeviceClient get waveDeviceClient {
+    if (!isManagingDevices) {
+      throw StateError('Device actions require manageWaveDevices');
+    }
+    return WaveDeviceClient(
+      currentDeviceId: deviceId,
+      headers: () => Config.getHeaders(
+        deviceid: deviceId, model: model, osversion: osVersion,
+      )..[Config.wmtMfsKey] = wmtMfs,
+      onSessionChanged: (value) => wmtMfs = value,
+    );
+  }
+
+  Future<void> authorizeWaveDevice(String targetDeviceId, String enteredPin) async {
+    if (agentId == null) {
+      throw const WaveDeviceException('此旧账号缺少 agentId，请重新登录一次后再授权。');
+    }
+    await waveDeviceClient.authorize(
+      deviceId: targetDeviceId, agentId: agentId!, pin: enteredPin,
+    );
+    _completeWaveLogout();
+  }
+
+  Future<void> logoutWave({bool deauthorizeDevice = true}) async {
+    if (!isManagingDevices) {
+      throw StateError('Logout requires manageWaveDevices');
+    }
+    if (deauthorizeDevice) await waveDeviceClient.logout();
+    _completeWaveLogout();
+  }
+
+  void _pauseWaveTasks() {
+    disableReport = true;
+    disableCash = true;
+    disableRechargeTransfer = true;
+  }
+
+  void _completeWaveLogout() {
+    _pauseWaveTasks();
+    isWmtMfsInvalid = true;
+    wmtMfs = '';
+    pin = '';
+    authCode = '';
+    _orderWmtMfs = null;
+    _cfBmCookie = null;
+    balance = null;
+  }
 
   static const testCashRecipient = '09687105482';
   static const testCashAmount = '1';
@@ -75,7 +144,7 @@ class AccountData implements Account {
     required ValueChanged<LogItem> onLogged,
     VoidCallback? dataUpdated,
   }) async {
-    if (isUpdating || isUpdatingBalance || isTestingCash) {
+    if (isUpdating || isUpdatingBalance || isTestingCash || isManagingDevices) {
       return const Tuple2(false, '账号正在处理其他请求，请稍后再试。');
     }
     if (needRemove || isWmtMfsInvalid || isAuthInvidWithReport) {
@@ -148,6 +217,7 @@ class AccountData implements Account {
     required this.deviceId,
     required this.model,
     required this.osVersion,
+    this.agentId,
     this.disableReport = true,
     this.disableCash = true,
     this.disableRechargeTransfer = true,
@@ -166,6 +236,7 @@ class AccountData implements Account {
       'pin': pin,
       'authCode': authCode,
       'wmtMfs': wmtMfs,
+      'agentId': agentId,
       'deviceId': deviceId,
       'model': model,
       'osVersion': osVersion,
@@ -189,6 +260,7 @@ class AccountData implements Account {
     pin = json['pin'];
     authCode = json['authCode'];
     wmtMfs = json['wmtMfs'];
+    agentId = int.tryParse('${json['agentId']}');
 
     deviceId = json['deviceId'];
     model = json['model'];
@@ -577,6 +649,7 @@ class AccountData implements Account {
   final dm = DataManager();
 
   update(VoidCallback? dataUpdated, ValueChanged<LogItem> onLogged) async {
+    if (isManagingDevices || needRemove) return;
     if (isWmtMfsInvalid) return;
     if (isAuthInvidWithReport) return;
     if (isUpdating) return;

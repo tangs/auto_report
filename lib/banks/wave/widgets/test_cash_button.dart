@@ -84,6 +84,7 @@ class _WaveTestCashButtonState extends State<WaveTestCashButton> {
   Widget build(BuildContext context) {
     final account = widget.account;
     final busy = _submitting ||
+        account.isManagingDevices ||
         account.isUpdating ||
         account.isUpdatingBalance ||
         account.isTestingCash;

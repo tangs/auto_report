@@ -140,6 +140,7 @@ class _HomePageState extends State<HomePage> {
               children: <Widget>[
                 AccountsPage(
                   accountsData: accounts.accountsData,
+                  onDataUpdated: accounts.save,
                   platforms: widget.platforms,
                   onRemoved: (account) {
                     setState(() => accounts.update());
