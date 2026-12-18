@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:auto_report/config/global_config.dart';
@@ -24,17 +25,27 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   // String? _platform = '4e70ffa82fbe886e3c4ac00ac374c29b';
   String? _platform = '';
+  final _platformController = TextEditingController();
+  late String _platformDomain;
   bool _logging = false;
   // String? _platform;
 
   @override
   void initState() {
     super.initState();
+    _platformDomain = GlobalConfig.platformDomain;
     if (kDebugMode) {
-      setState(() => _platform = '528c87bb4063166c1e2eee978f044dd1');
+      _platform = '528c87bb4063166c1e2eee978f044dd1';
     }
+    _platformController.text = _platform ?? '';
 
     autoJumpPage();
+  }
+
+  @override
+  void dispose() {
+    _platformController.dispose();
+    super.dispose();
   }
 
   void autoJumpPage() async {
@@ -100,18 +111,13 @@ class _LoginPageState extends State<LoginPage> {
       return _getLocalTestPlatform();
     }
 
-    // final url = Uri.http('www.diyibuyu.com', 'api/getPlatformUrl');
-    // final url = Uri.http('www.diyibuyu.com', 'api/getAllPlatformUrl');
-    final url = Uri.http('www.diyibuyu.com', 'api/getGamePlatformUrl');
-
-    final response = await Future.any([
-      http.post(url, body: {
+    final url = Uri.http(_platformDomain, 'api/getGamePlatformUrl');
+    late final http.Response response;
+    try {
+      response = await http.post(url, body: {
         'platform': '$_platform',
-      }),
-      Future.delayed(const Duration(seconds: Config.httpRequestTimeoutSeconds)),
-    ]);
-
-    if (response is! http.Response) {
+      }).timeout(const Duration(seconds: Config.httpRequestTimeoutSeconds));
+    } on TimeoutException {
       EasyLoading.showError('timeout');
       logger.i('timeout');
       return null;
@@ -144,6 +150,7 @@ class _LoginPageState extends State<LoginPage> {
   void login() async {
     if (_platform?.isEmpty ?? true) {
       EasyLoading.showToast('platform must not empty.');
+      return;
     }
 
     setState(() => _logging = true);
@@ -166,7 +173,7 @@ class _LoginPageState extends State<LoginPage> {
       logger.e('e: $e', stackTrace: stackTrace);
       EasyLoading.showToast('login fail.');
     } finally {
-      setState(() => _logging = false);
+      if (mounted) setState(() => _logging = false);
     }
   }
 
@@ -194,9 +201,35 @@ class _LoginPageState extends State<LoginPage> {
       body: Column(
         children: [
           Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+            child: InputDecorator(
+              decoration: _buildInputDecoration('域名', Icons.dns_outlined),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: _platformDomain,
+                  isExpanded: true,
+                  items: GlobalConfig.platformDomains
+                      .map((domain) => DropdownMenuItem(
+                            value: domain,
+                            child: Text(domain),
+                          ))
+                      .toList(),
+                  onChanged: _logging
+                      ? null
+                      : (domain) {
+                          if (domain == null) return;
+                          GlobalConfig.selectPlatformDomain(domain);
+                          setState(() => _platformDomain = domain);
+                        },
+                ),
+              ),
+            ),
+          ),
+          Padding(
             padding: const EdgeInsets.all(20),
             child: TextFormField(
-              controller: TextEditingController()..text = _platform ?? "",
+              controller: _platformController,
+              enabled: !_logging,
               onChanged: (value) => _platform = value,
               // validator: _validator,
               keyboardType: TextInputType.text,
