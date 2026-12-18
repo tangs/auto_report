@@ -1,4 +1,5 @@
 import 'package:auto_report/banks/kbz/data/account/account_data.dart';
+import 'package:auto_report/banks/kbz/widgets/cash_sms_dialog.dart';
 import 'package:auto_report/manager/data_manager.dart';
 import 'package:auto_report/model/data/log/log_item.dart';
 import 'package:auto_report/proto/report/response/get_platforms_response.dart';
@@ -31,6 +32,82 @@ class AccountsPage extends StatefulWidget {
 
 class _AccountsPageState extends State<AccountsPage> {
   final _platformsCheckboxResults = <String, bool>{};
+  bool _verificationDialogOpen = false;
+  bool _promptScheduled = false;
+  final _shownVerificationPrompts = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleVerificationPrompt();
+  }
+
+  @override
+  void didUpdateWidget(covariant AccountsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _scheduleVerificationPrompt();
+  }
+
+  void _scheduleVerificationPrompt() {
+    if (_promptScheduled || _verificationDialogOpen) return;
+    _promptScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _promptScheduled = false;
+      if (!mounted || _verificationDialogOpen) return;
+      for (final data in widget.accountsData) {
+        final pending = data.pendingCashResult;
+        if (!data.needRemove &&
+            data.cashNeedsVerification &&
+            !pending!.verificationPaused &&
+            pending.verification!.type == 'MESSAGE') {
+          final key =
+              '${identityHashCode(data)}:${pending.task.withdrawalsId}:${pending.verification!.businessUniqueId}';
+          if (_shownVerificationPrompts.add(key)) {
+            _openCashVerification(data);
+            return;
+          }
+        }
+      }
+    });
+  }
+
+  Future<void> _openCashVerification(AccountData data) async {
+    if (_verificationDialogOpen || !data.cashNeedsVerification) return;
+    _verificationDialogOpen = true;
+    try {
+      final message = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => KbzCashSmsDialog(
+          account: data,
+          onLogged: widget.onLogged,
+          onDataUpdated: () {
+            if (mounted) setState(() {});
+          },
+        ),
+      );
+      if (!mounted) return;
+      setState(() {});
+      if (message != null) {
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('KBZ 退款结果'),
+            content: SelectableText(message),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('关闭'),
+              ),
+            ],
+          ),
+        );
+      }
+    } finally {
+      _verificationDialogOpen = false;
+      if (mounted) _scheduleVerificationPrompt();
+    }
+  }
 
   Future<void> _reviewCashResult(AccountData data) async {
     final pending = data.pendingCashResult;
@@ -215,7 +292,7 @@ class _AccountsPageState extends State<AccountsPage> {
             Switch(
               value: !data.disableCash,
               activeColor: Colors.red,
-              onChanged: data.cashNeedsReview || data.cashStateUnavailable
+              onChanged: data.cashNeedsReview || data.cashNeedsVerification || data.isCashVerificationBusy || data.cashStateUnavailable
                   ? null
                   : (bool value) {
                       setState(() => data.disableCash = !value);
@@ -238,6 +315,8 @@ class _AccountsPageState extends State<AccountsPage> {
             children: [
               Text(data.cashStateUnavailable
                   ? 'Cash: journal unavailable; transfers blocked'
+                  : data.cashNeedsVerification
+                      ? 'Cash: 等待短信验证（已暂停）'
                   : data.cashNeedsReview
                       ? 'Cash: result awaiting verification'
                       : data.pendingCashResult?.isSuccess == null
@@ -248,6 +327,12 @@ class _AccountsPageState extends State<AccountsPage> {
                   onPressed: () => _reviewCashResult(data),
                   icon: const Icon(Icons.fact_check_outlined),
                   label: const Text('Review Result'),
+                ),
+              if (data.cashNeedsVerification)
+                TextButton.icon(
+                  onPressed: data.isCashVerificationBusy ? null : () => _openCashVerification(data),
+                  icon: const Icon(Icons.sms_outlined),
+                  label: const Text('继续验证'),
                 ),
             ],
           ),

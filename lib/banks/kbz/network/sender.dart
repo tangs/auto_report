@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:auto_report/banks/kbz/data/account/payment_verification.dart';
 
 import 'package:auto_report/banks/kbz/config/config.dart';
 import 'package:auto_report/banks/kbz/data/account/account_data.dart';
@@ -35,6 +37,11 @@ class CashPaymentOutcomeUnknown implements Exception {
   String toString() => message;
 }
 
+class CashPaymentVerificationRequired extends CashPaymentOutcomeUnknown {
+  final KbzPaymentVerification verification;
+  CashPaymentVerificationRequired(this.verification) : super(verification.message);
+}
+
 class Sender {
   static String normalizeReceiverAccount(String value) {
     var phone = value.trim();
@@ -64,15 +71,16 @@ class Sender {
   String? fullName;
 
   bool invalid = false;
+  String? lastPaymentMessage;
 
   int timeDiff = 0;
 
-  String _encryptPin(String pin, timestamp) {
+  String _encryptPin(String pin, timestamp, {String? conversationId}) {
     final random = Random.secure();
     final rand4 = random.nextInt(10000).toString().padLeft(4, '0');
     final rand2 = random.nextInt(100).toString().padLeft(2, '0');
     // final timestamp = DateTime.now().millisecondsSinceEpoch.toString();
-    final pinUuid = const Uuid().v4();
+    final pinUuid = conversationId ?? const Uuid().v4();
     final vaguePin = '01${rand4}06$timestamp$pin$pinUuid$rand2';
     return RSAHelper.encrypt(vaguePin, Config.pinPublicKey);
   }
@@ -165,9 +173,17 @@ class Sender {
         'Timestamp': timestamp,
       });
 
-    logger.i('request headers: $headers');
+    final command = body['commandId']?.toString() ?? '';
+    final sensitive = command == 'PayOrder.TransferToAccount' ||
+        command == 'RiskControlSendVerifyMessage' ||
+        command == 'RiskControlCheckVerifyMessage';
+    if (sensitive) {
+      logger.i('KBZ payment request: command=$command');
+    } else {
+      logger.i('request headers: $headers');
+    }
     // logger.i('request body: $sortedBody');
-    logger.i('request body content: $bodyContent');
+    if (!sensitive) logger.i('request body content: $bodyContent');
 
     return await Future.any([
       http.post(url, headers: headers, body: encryptBody),
@@ -1571,22 +1587,36 @@ class Sender {
     String receiverAccount,
     String amount,
     String note,
-    String prepayId,
-    // String balanceStr,
-  ) async {
+    String prepayId, {
+    KbzPaymentVerification? verification,
+  }) async {
+    if (verification != null) {
+      validatePaymentVerification(verification, phoneNumber);
+      if (!verification.verified ||
+          verification.prepayId != prepayId ||
+          verification.recipient != normalizeReceiverAccount(receiverAccount) ||
+          verification.amount != amount ||
+          verification.note != note) {
+        throw const KbzVerificationException('付款验证信息与原订单不一致，已暂停。');
+      }
+    }
+    lastPaymentMessage = null;
     try {
       receiverAccount = normalizeReceiverAccount(receiverAccount);
       logger.i(
-          'start transferToAccount.phone number: $phoneNumber, receiverAccount: $receiverAccount, amount: $amount, note: $note');
+        'start transferToAccount.phone number: $phoneNumber, receiverAccount: $receiverAccount, amount: $amount, note: $note',
+      );
 
       final header = getTemplateHeader(true)
-        ..addAll({
-          'KBZPay-Command-Id': 'PayOrder.TransferToAccount',
-        });
+        ..addAll({'KBZPay-Command-Id': 'PayOrder.TransferToAccount'});
 
       final bodyTemp = getBodyTemplate1();
       final timestamp = bodyTemp['timestamp'];
-      final encryptPin = _encryptPin(pin, timestamp);
+      final encryptPin = _encryptPin(
+        pin,
+        timestamp,
+        conversationId: bodyTemp['originatorConversationID'] as String,
+      );
 
       final response = await post(
         body: bodyTemp
@@ -1606,6 +1636,8 @@ class Sender {
               // "supplementInfo": "<font color='#808080'>$balanceStr</font>"
             },
             "prepayId": prepayId,
+            if (verification != null)
+              'businessUniqueId': verification.businessUniqueId,
             "referenceData": {"authType": "PIN", "qrOrigin": ""},
             'commandId': 'PayOrder.TransferToAccount',
             "supportMultiPayMethod": "true",
@@ -1620,56 +1652,179 @@ class Sender {
 
       if (response is! http.Response) {
         throw const CashPaymentOutcomeUnknown(
-            'Payment request timed out; verify bank history before retrying');
+          'Payment request timed out; verify bank history before retrying',
+        );
       }
 
       if (response.statusCode != 200) {
         throw CashPaymentOutcomeUnknown(
-            'Payment HTTP ${response.statusCode}; bank outcome is unknown');
+          'Payment HTTP ${response.statusCode}; bank outcome is unknown',
+        );
       }
 
       logger.i('Response status: ${response.statusCode}');
-      logger.i('Response headers: ${response.headers}');
-      logger.i('Response body: ${response.body}');
-
       if (response.headers['isencrypt']?.toLowerCase() == 'true') {
         final decryptBody = AesHelper.decrypt(response.body, aesKey, ivKey);
-        logger.i('decrypt body: $decryptBody');
-        // {"responseCode":"0","responseDesc":"Accept the service request successfully.","serverTimestamp":1781869056872,"isReCheckFlag":"0","needVerifyPin":null,"payOrderResult":null,"businessUniqueId":"ed0c64b005fd43bc31a9685b1c4eb724cfa23d20bf6dc7b88fcb47cf7bdd6b29","needVerify":"true","verifyType":"MESSAGE"}
         final responseJson = jsonDecode(decryptBody);
-        final responseCode = responseJson['responseCode'];
-        final needVerify = responseJson['needVerify'];
-        final verifyType = responseJson['verifyType'];
+        final responseCode = responseJson['responseCode']?.toString();
+        final needVerify =
+            responseJson['needVerify'] ?? responseJson['NeedVerify'];
+        final verifyType =
+            (responseJson['verifyType'] ?? responseJson['VerifyType'])
+                ?.toString();
         logger.i(
-            'trans status, responseCode: $responseCode, needVerify: $needVerify, verifyType: $verifyType');
+          'trans status, responseCode: $responseCode, needVerify: $needVerify, verifyType: $verifyType',
+        );
         // final orderStatus = responseJson['payOrderResult']['TitleInfo']['orderStatus'].toString().toLowerCase();
         if (responseCode != null && responseCode.toString() != '0') {
+          lastPaymentMessage =
+              '${responseJson['responseDesc'] ?? '银行拒绝付款'}（$responseCode）';
           logger.w(
-              'payment rejected: code=$responseCode, desc=${responseJson['responseDesc']}');
+            'payment rejected: code=$responseCode, desc=${responseJson['responseDesc']}',
+          );
           return false;
         }
-        final orderStatus = responseJson['payOrderResult']?['TitleInfo']
-                ?['orderStatus']
-            ?.toString()
-            .toLowerCase();
-        if (orderStatus == 'success' &&
-            responseCode == '0' &&
-            needVerify?.toString() == 'false') {
-          return true;
+        if (needVerify?.toString().toLowerCase() == 'true') {
+          final businessId =
+              (responseJson['businessUniqueId'] ??
+                      responseJson['BusinessUniqueId'])
+                  ?.toString() ??
+              '';
+          if (responseCode == '0' &&
+              businessId.isNotEmpty &&
+              (verifyType?.isNotEmpty ?? false)) {
+            throw CashPaymentVerificationRequired(
+              KbzPaymentVerification(
+                prepayId: prepayId,
+                businessUniqueId: businessId,
+                phone: phoneNumber,
+                recipient: receiverAccount,
+                amount: amount,
+                note: note,
+                sessionTag: paymentSessionTag,
+                type: verifyType!.toUpperCase(),
+                message:
+                    responseJson['responseDesc']?.toString() ??
+                    '银行要求完成验证后继续付款。',
+              ),
+            );
+          }
+          throw const CashPaymentOutcomeUnknown('银行要求验证，但未返回完整验证信息，请核对原订单。');
         }
-        if (orderStatus == 'failed' || orderStatus == 'failure') return false;
+        final title = responseJson['payOrderResult']?['TitleInfo'];
+        final oldStatus = title?['orderStatus']?.toString().toLowerCase();
+        final newStatus = title?['transStatus']?.toString().toLowerCase();
+        if (oldStatus != null && newStatus != null && oldStatus != newStatus) {
+          throw const CashPaymentOutcomeUnknown('银行付款状态字段不一致，请核对原订单。');
+        }
+        final orderStatus = newStatus ?? oldStatus;
+        if (responseCode == '0' && orderStatus == 'success') return true;
+        if (responseCode == '0' &&
+            ['failed', 'failure', 'fail'].contains(orderStatus)) {
+          lastPaymentMessage =
+              '${responseJson['responseDesc'] ?? '银行付款失败'}（$orderStatus）';
+          return false;
+        }
         throw CashPaymentOutcomeUnknown(
-            'Payment not confirmed: status=$orderStatus, needVerify=$needVerify, verifyType=$verifyType');
+          'Payment not confirmed: status=$orderStatus, needVerify=$needVerify, verifyType=$verifyType',
+        );
       }
       throw const CashPaymentOutcomeUnknown(
-          'Unrecognized payment response; verify bank history before retrying');
+        'Unrecognized payment response; verify bank history before retrying',
+      );
     } on CashPaymentOutcomeUnknown {
       rethrow;
     } catch (e, stackTrace) {
       logger.e('payment outcome unknown: $e', stackTrace: stackTrace);
       throw const CashPaymentOutcomeUnknown(
-          'Payment response could not be verified; check bank history');
+        'Payment response could not be verified; check bank history',
+      );
     }
+  }
+
+  String get paymentSessionTag =>
+      crypto.sha256.convert(utf8.encode('$deviceId:${token ?? ''}')).toString();
+
+  void validatePaymentVerification(
+    KbzPaymentVerification verification,
+    String phone,
+  ) {
+    if (invalid ||
+        verification.phone != phone ||
+        verification.sessionTag != paymentSessionTag) {
+      throw const KbzVerificationException('登录会话已变化，无法继续此笔验证。请先核对银行交易记录。');
+    }
+  }
+
+  Future<Map<String, dynamic>> _paymentSmsRequest(
+    String command,
+    KbzPaymentVerification verification, {
+    String? code,
+  }) async {
+    validatePaymentVerification(verification, verification.phone);
+    if (verification.type != 'MESSAGE') {
+      throw KbzVerificationException('银行要求 ${verification.type} 验证，当前退款已暂停。');
+    }
+    final body = getBodyTemplate1()
+      ..addAll({
+        'commandId': command,
+        'initiatorMSISDN': verification.phone,
+        'businessUniqueId': verification.businessUniqueId,
+        if (code != null) 'verifyMessage': code,
+      });
+    try {
+      final response = await post(
+        body: body,
+        header: getTemplateHeader(true)..['KBZPay-Command-Id'] = command,
+        timestamp: body['timestamp'] as String,
+      );
+      if (response is! http.Response) {
+        throw const KbzVerificationException('验证码请求超时，原订单已保留，请稍后重试或取消暂停。');
+      }
+      if (response.statusCode != 200) {
+        throw KbzVerificationException('验证码请求失败：HTTP ${response.statusCode}。');
+      }
+      final text = response.headers['isencrypt']?.toLowerCase() == 'true'
+          ? AesHelper.decrypt(response.body, aesKey, ivKey)
+          : response.body;
+      final json = jsonDecode(text) as Map<String, dynamic>;
+      final bankCode = json['responseCode']?.toString();
+      if (bankCode == 'AS402' || bankCode == 'AS403') invalid = true;
+      if (bankCode != '0') {
+        throw KbzVerificationException(
+          '${json['responseDesc'] ?? '银行拒绝验证码请求'}（${bankCode ?? '未知代码'}）',
+        );
+      }
+      return json;
+    } on KbzVerificationException {
+      rethrow;
+    } catch (_) {
+      throw const KbzVerificationException('验证码请求或响应处理失败，原订单已保留，请检查网络。');
+    }
+  }
+
+  Future<void> resendPaymentSms(KbzPaymentVerification verification) async {
+    await _paymentSmsRequest('RiskControlSendVerifyMessage', verification);
+  }
+
+  Future<KbzSmsCheckResult> checkPaymentSms(
+    KbzPaymentVerification verification,
+    String code,
+  ) async {
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      throw const KbzVerificationException('请输入 6 位数字验证码。');
+    }
+    final json = await _paymentSmsRequest(
+      'RiskControlCheckVerifyMessage',
+      verification,
+      code: code,
+    );
+    return KbzSmsCheckResult(
+      correct: json['isCorrect']?.toString().toLowerCase() == 'true',
+      finished: json['isFinish']?.toString().toLowerCase() == 'true',
+      nextType: json['nextVerifyType']?.toString().toUpperCase() ?? '',
+      message: json['responseDesc']?.toString() ?? '银行未确认验证码验证完成。',
+    );
   }
 
   Future<Tuple2<bool, String>> preCheckoutTransferToAccount(

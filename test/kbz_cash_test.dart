@@ -151,7 +151,8 @@ class BackendFixture {
   });
 }
 
-AccountData makeAccount(FixtureSender sender) => AccountData(
+AccountData makeAccount(FixtureSender sender, {String phone = '09900000001'}) =>
+    AccountData(
       sender: sender,
       token: 'synthetic',
       remark: '',
@@ -159,7 +160,7 @@ AccountData makeAccount(FixtureSender sender) => AccountData(
       platformUrl: 'http://backend.invalid',
       platformKey: 'fixture',
       platformMark: '',
-      phoneNumber: '09900000001',
+      phoneNumber: phone,
       pin: '123456',
       id: 'synthetic',
       authCode: '',

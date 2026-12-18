@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:auto_report/banks/kbz/config/aeskey_getter.dart';
 import 'package:auto_report/banks/kbz/config/config.dart';
 import 'package:auto_report/banks/kbz/data/account/pending_cash_result.dart';
+import 'package:auto_report/banks/kbz/data/account/payment_verification.dart';
 import 'package:auto_report/model/data/log/log_item.dart';
 import 'package:auto_report/model/data/account.dart';
 import 'package:auto_report/network/proto/get_cash_list_response.dart';
@@ -78,13 +79,18 @@ class AccountData implements Account {
 
   PendingCashResult? pendingCashResult;
   bool _cashTransferActive = false;
+  bool isCashVerificationBusy = false;
+  bool _verificationCancelled = false;
   bool _cashStateUnavailable = false;
   bool get cashStateUnavailable => _cashStateUnavailable;
   DateTime _lastCashCallbackAttempt = DateTime.fromMillisecondsSinceEpoch(0);
   bool get cashNeedsReview =>
       !_cashTransferActive &&
       pendingCashResult != null &&
+      pendingCashResult!.verification == null &&
       pendingCashResult!.isSuccess == null;
+  bool get cashNeedsVerification => !_cashTransferActive &&
+      pendingCashResult?.verification != null && pendingCashResult!.isSuccess == null;
   String get _cashStateKey => 'kbz_cash_state:$platformUrl:$phoneNumber';
 
   void _saveCashState() {
@@ -111,7 +117,8 @@ class AccountData implements Account {
       if (state['pending'] != null) {
         pendingCashResult = PendingCashResult.fromJson(
             Map<String, dynamic>.from(state['pending']));
-        if (cashNeedsReview) {
+        if (cashNeedsVerification) pendingCashResult!.verificationPaused = true;
+        if (cashNeedsReview || cashNeedsVerification) {
           disableCash = true;
           disableRechargeTransfer = true;
         }
@@ -128,6 +135,181 @@ class AccountData implements Account {
   void resolveCashResult(bool success) {
     if (!cashNeedsReview) throw StateError('No cash outcome awaiting review');
     _recordCashResult(success);
+  }
+
+  void pauseCashVerification() {
+    _verificationCancelled = true;
+    disableCash = true;
+    disableRechargeTransfer = true;
+    if (pendingCashResult?.verification != null) {
+      pendingCashResult!.verificationPaused = true;
+      _saveCashState();
+    }
+  }
+
+  KbzPaymentVerification _requireVerification() {
+    final pending = pendingCashResult;
+    final verification = pending?.verification;
+    if (verification == null ||
+        pending!.isSuccess != null ||
+        needRemove ||
+        _cashStateUnavailable) {
+      throw const KbzVerificationException('没有可继续的短信验证任务。');
+    }
+    if (isCashVerificationBusy ||
+        isUpdating ||
+        _cashTransferActive ||
+        isUpdatingBalance) {
+      throw const KbzVerificationException('账号正在处理请求，请稍后再试。');
+    }
+    try {
+      sender.validatePaymentVerification(verification, phoneNumber);
+      if (verification.recipient !=
+              Sender.normalizeReceiverAccount(pending.task.cashAccount ?? '') ||
+          double.tryParse(verification.amount) != pending.task.money) {
+        throw const KbzVerificationException('验证信息与退款任务不一致，已暂停。');
+      }
+    } on KbzVerificationException catch (error) {
+      pending.verification = null;
+      pending.reason = error.message;
+      disableCash = true;
+      disableRechargeTransfer = true;
+      _saveCashState();
+      rethrow;
+    }
+    return verification;
+  }
+
+  Future<void> resendCashSms({VoidCallback? dataUpdated}) async {
+    final verification = _requireVerification();
+    if (DateTime.now().isBefore(verification.resendAfter)) {
+      throw const KbzVerificationException('请等待倒计时结束后再发送。');
+    }
+    isCashVerificationBusy = true;
+    try {
+      // Persist the cooldown before sending: a lost response must not send duplicate SMS.
+      verification.resendAfter = DateTime.now().add(
+        const Duration(seconds: 180),
+      );
+      _saveCashState();
+      dataUpdated?.call();
+      await sender.resendPaymentSms(verification);
+    } finally {
+      isCashVerificationBusy = false;
+      dataUpdated?.call();
+    }
+  }
+
+  Future<bool> completeCashSms(
+    String code, {
+    required ValueChanged<LogItem> onLogged,
+    VoidCallback? dataUpdated,
+  }) async {
+    final verification = _requireVerification();
+    final pending = pendingCashResult!;
+    if (verification.type != 'MESSAGE') {
+      throw KbzVerificationException('银行要求 ${verification.type} 验证，退款已暂停。');
+    }
+    isCashVerificationBusy = true;
+    _verificationCancelled = false;
+    pending.verificationPaused = false;
+    disableCash = true;
+    disableRechargeTransfer = true;
+    try {
+      _saveCashState();
+      dataUpdated?.call();
+      if (!verification.verified) {
+        final result = await sender.checkPaymentSms(verification, code);
+        if (!result.correct) {
+          throw KbzVerificationException('验证码未通过：${result.message}');
+        }
+        verification.message = result.message;
+        if (!result.finished) {
+          verification.type = result.nextType.isEmpty
+              ? 'UNKNOWN'
+              : result.nextType;
+          verification.resendAfter = DateTime.now().add(
+            const Duration(seconds: 180),
+          );
+          pending.verificationPaused = verification.type != 'MESSAGE';
+          _saveCashState();
+          throw KbzVerificationException(
+            '银行要求继续 ${verification.type} 验证：${result.message}',
+          );
+        }
+        verification.verified = true;
+        _saveCashState();
+      }
+      if (_verificationCancelled ||
+          needRemove ||
+          !identical(pendingCashResult, pending))
+        return false;
+      sender.validatePaymentVerification(verification, phoneNumber);
+      // Journal the uncertain stage BEFORE the payment request. A crash here must
+      // restore Review Result, never an automatically resumable SMS payment.
+      _cashTransferActive = true;
+      pending.verification = null;
+      pending.reason = '短信验证已完成，原订单付款结果尚未确认，请核对银行交易记录。';
+      _saveCashState();
+      final success = await sender.transferToAccount(
+        pin,
+        phoneNumber,
+        verification.recipient,
+        verification.amount,
+        verification.note,
+        verification.prepayId,
+        verification: verification,
+      );
+      pending.reason = success
+          ? '短信验证后原订单付款成功。'
+          : sender.lastPaymentMessage ?? '银行拒绝原订单续付，请核对付款日志。';
+      _recordCashResult(success);
+      if (success) {
+        StatisticalSender.report(
+          orderId: '${DateTime.now().toUtc().millisecondsSinceEpoch}',
+          targetNumber: verification.recipient,
+          sourceNumber: phoneNumber,
+          money: -double.parse(verification.amount),
+          bank: 'KBZ',
+          channel: platformName,
+        );
+      }
+      _cashTransferActive = false;
+      final acknowledged = await _reportSendMoneySuccess(dataUpdated, onLogged);
+      if (success && acknowledged && !_verificationCancelled && !needRemove)
+        disableCash = false;
+      onLogged(
+        _getLogItem(
+          type: success ? LogItemType.send : LogItemType.err,
+          content:
+              '短信验证后退款结果：withdrawalsId=${pending.task.withdrawalsId}, success=$success, callback=$acknowledged',
+        ),
+      );
+      return true;
+    } on CashPaymentVerificationRequired catch (error) {
+      pending.verification = error.verification;
+      pending.reason = error.message;
+      pending.verificationPaused = error.verification.type != 'MESSAGE';
+      _saveCashState();
+      throw KbzVerificationException(
+        '银行要求继续 ${error.verification.type} 验证：${error.message}',
+      );
+    } on CashPaymentOutcomeUnknown catch (error) {
+      pending.reason = error.message;
+      _saveCashState();
+      onLogged(
+        _getLogItem(
+          type: LogItemType.err,
+          content:
+              '短信验证后原订单结果未知：withdrawalsId=${pending.task.withdrawalsId}；${error.message}',
+        ),
+      );
+      throw KbzVerificationException(error.message);
+    } finally {
+      _cashTransferActive = false;
+      isCashVerificationBusy = false;
+      dataUpdated?.call();
+    }
   }
 
   void _recordCashResult(bool success) {
@@ -319,7 +501,7 @@ class AccountData implements Account {
   final dm = DataManager();
 
   update(VoidCallback? dataUpdated, ValueChanged<LogItem> onLogged) async {
-    if (isUpdating) return;
+    if (isUpdating || isCashVerificationBusy || needRemove) return;
     final cashWasPending = pendingCashResult != null;
 
     try {
@@ -640,7 +822,7 @@ class AccountData implements Account {
     }
 
     return Tuple2(ret1,
-        ret1 ? '' : 'Bank rejected payment; see payment response code in logs');
+        ret1 ? '' : sender.lastPaymentMessage ?? 'Bank rejected payment; see payment response code in logs');
   }
 
   final withdrawalsIds = <String>{};
@@ -751,6 +933,16 @@ class AccountData implements Account {
               cell.cashAccount!, '${cell.money}', onLogged,
               canSubmit: () =>
                   !disableCash && identical(pendingCashResult, pending));
+        } on CashPaymentVerificationRequired catch (e) {
+          pending.verification = e.verification;
+          pending.verificationPaused = e.verification.type != 'MESSAGE';
+          pending.reason = e.message;
+          disableCash = true;
+          disableRechargeTransfer = true;
+          _saveCashState();
+          onLogged(_getLogItem(type: LogItemType.info,
+              content: '退款等待银行 ${e.verification.type} 验证：withdrawalsId=$withdrawalsId；未回调失败。'));
+          return;
         } on CashPaymentOutcomeUnknown catch (e) {
           pendingCashResult!.reason = e.message;
           disableCash = true;
