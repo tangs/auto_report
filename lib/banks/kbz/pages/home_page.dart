@@ -84,8 +84,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _synchronizeVerificationQueue({bool forceReminder = false}) {
     _verificationQueue.synchronize(accounts.accountsData);
-    unawaited(_verificationReminder.synchronize(_verificationQueue.length,
+    unawaited(_verificationReminder.synchronize(
+        _verificationQueue.reminderCount,
+        startedAt: _verificationQueue.reminderStartedAt,
         force: forceReminder));
+  }
+
+  void _acknowledgeVerificationReminders() {
+    _verificationQueue.acknowledgeReminders();
+    accounts.save();
+    _synchronizeVerificationQueue();
+    if (mounted) setState(() {});
   }
 
   void _reminderChanged() {
@@ -173,6 +182,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   accountsData: accounts.accountsData,
                   verificationQueue: _verificationQueue,
                   reminderError: _verificationReminder.error,
+                  onAcknowledgeReminders: _acknowledgeVerificationReminders,
                   onOpenNotificationSettings:
                       _verificationReminder.openNotificationSettings,
                   platforms: widget.platforms,

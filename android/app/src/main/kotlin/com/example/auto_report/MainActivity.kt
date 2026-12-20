@@ -19,11 +19,12 @@ class MainActivity: FlutterActivity() {
             when (call.method) {
                 "setPendingCount" -> {
                     val count = call.argument<Number>("count")?.toInt()
+                    val startedAt = call.argument<Number>("startedAt")?.toLong()
                     if (count == null || count < 0) {
                         result.error("invalid_count", "Invalid pending verification count", null)
                     } else {
                         try {
-                            VerificationReminderService.update(this, count)
+                            VerificationReminderService.update(this, count, startedAt)
                             maybeRequestNotifications()
                             result.success(mapOf("notificationsAllowed" to notificationsAllowed()))
                         } catch (error: Exception) {

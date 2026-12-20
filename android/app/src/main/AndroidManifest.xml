@@ -8,7 +8,7 @@
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-visible reminders for pending account verification tasks: ringtone and vibration for ten seconds each minute until the queue is cleared." />
+                android:value="User-visible pending verification reminders: continuous ringtone and vibration for the first 150 seconds, then five seconds each minute, until the user acknowledges handling or the queue is cleared." />
         </service>
         <activity
             android:name=".MainActivity"

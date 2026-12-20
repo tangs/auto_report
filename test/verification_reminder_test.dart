@@ -93,7 +93,7 @@ void main() {
   });
 
   testWidgets(
-      'desktop reminder lasts ten seconds, repeats each minute, and stops when empty',
+      'continuous for 150 seconds, then five seconds every minute; counts do not restart',
       (tester) async {
     final sounds = <MethodCall>[];
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -104,21 +104,94 @@ void main() {
     await reminder.synchronize(1);
     await tester.pump();
     expect(sounds.length, 1);
-    await tester.pump(const Duration(seconds: 9));
-    expect(sounds.length, 10);
+    await tester.pump(const Duration(seconds: 149));
+    expect(sounds.length, 150);
     await tester.pump(const Duration(seconds: 1));
-    expect(sounds.length, 10);
-    await tester.pump(const Duration(seconds: 49));
-    expect(sounds.length, 10);
+    expect(sounds.length, 150);
+    await tester.pump(const Duration(seconds: 59));
+    expect(sounds.length, 150);
     await reminder.synchronize(4);
     expect(
-        sounds.length, 10); // New accounts do not restart or overlap a burst.
+        sounds.length, 150); // New accounts do not restart or overlap a burst.
     await tester.pump(const Duration(seconds: 1));
-    expect(sounds.length, 11);
+    expect(sounds.length, 151);
+    await tester.pump(const Duration(seconds: 4));
+    expect(sounds.length, 155);
+    await tester.pump(const Duration(seconds: 55));
+    expect(sounds.length, 155);
+    await tester.pump(const Duration(seconds: 1));
+    expect(sounds.length, 156);
     await reminder.synchronize(0);
     await tester.pump(const Duration(minutes: 2));
-    expect(sounds.length, 11);
+    expect(sounds.length, 156);
     expect(sounds.every((call) => call.method == 'SystemSound.play'), isTrue);
+    reminder.dispose();
+  });
+
+  testWidgets(
+      'acknowledging during the continuous phase stops immediately; a new cycle can start',
+      (tester) async {
+    final sounds = <MethodCall>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      sounds.add(call);
+      return null;
+    });
+    final reminder = VerificationReminder(platform: TargetPlatform.macOS);
+    await reminder.synchronize(1);
+    await tester.pump(const Duration(seconds: 30));
+    expect(sounds.length, 31);
+    await reminder.synchronize(0);
+    await tester.pump(const Duration(minutes: 5));
+    expect(sounds.length, 31);
+    await reminder.synchronize(1);
+    expect(sounds.length, 32);
+    await reminder.synchronize(0);
+    reminder.dispose();
+  });
+
+  testWidgets('restoring an old cycle waits for the next five-second reminder',
+      (tester) async {
+    final sounds = <MethodCall>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      sounds.add(call);
+      return null;
+    });
+    final start = DateTime.fromMillisecondsSinceEpoch(1000000);
+    final reminder = VerificationReminder(
+        platform: TargetPlatform.macOS,
+        now: () => start.add(const Duration(seconds: 160)));
+    await reminder.synchronize(1, startedAt: start);
+    expect(sounds, isEmpty);
+    await tester.pump(const Duration(seconds: 49));
+    expect(sounds, isEmpty);
+    await tester.pump(const Duration(seconds: 1));
+    expect(sounds.length, 1);
+    await tester.pump(const Duration(seconds: 5));
+    expect(sounds.length, 5);
+    await reminder.synchronize(0);
+    reminder.dispose();
+  });
+
+  test(
+      'a replacement cycle with the same count is delivered after an in-flight start',
+      () async {
+    final pending = Completer<Map<String, dynamic>>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (calls.length == 1) return pending.future;
+      return {'notificationsAllowed': true};
+    });
+    final reminder = VerificationReminder(platform: TargetPlatform.android);
+    final first = reminder.synchronize(1,
+        startedAt: DateTime.fromMillisecondsSinceEpoch(1000));
+    await Future<void>.delayed(Duration.zero);
+    await reminder.synchronize(0);
+    await reminder.synchronize(1,
+        startedAt: DateTime.fromMillisecondsSinceEpoch(2000));
+    pending.complete({'notificationsAllowed': true});
+    await first;
+    expect(calls.map((call) => call.arguments['count']), [1, 1]);
+    expect(calls.map((call) => call.arguments['startedAt']), [1000, 2000]);
     reminder.dispose();
   });
 }

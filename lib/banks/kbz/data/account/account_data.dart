@@ -147,6 +147,24 @@ class AccountData implements Account {
     }
   }
 
+  void updateCashVerificationReminder(
+      {DateTime? startedAt, bool acknowledge = false}) {
+    final verification = pendingCashResult?.verification;
+    if (!cashNeedsVerification || verification == null) return;
+    var changed = false;
+    if (startedAt != null && verification.reminderStartedAt == null) {
+      verification.reminderStartedAt = startedAt;
+      changed = true;
+    }
+    if (acknowledge && !verification.reminderAcknowledged) {
+      verification.reminderAcknowledged = true;
+      changed = true;
+    }
+    if (changed) {
+      _saveCashState();
+    }
+  }
+
   KbzPaymentVerification _requireVerification() {
     final pending = pendingCashResult;
     final verification = pending?.verification;

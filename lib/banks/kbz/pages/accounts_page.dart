@@ -19,6 +19,7 @@ class AccountsPage extends StatefulWidget {
   final ValueChanged<LogItem> onLogged;
   final KbzVerificationQueue? verificationQueue;
   final String? reminderError;
+  final VoidCallback? onAcknowledgeReminders;
   final VoidCallback? onOpenNotificationSettings;
 
   const AccountsPage({
@@ -30,6 +31,7 @@ class AccountsPage extends StatefulWidget {
     required this.onLogged,
     this.verificationQueue,
     this.reminderError,
+    this.onAcknowledgeReminders,
     this.onOpenNotificationSettings,
   });
 
@@ -83,7 +85,7 @@ class _AccountsPageState extends State<AccountsPage> {
       for (final entry in _verificationQueue.entries) {
         if (!entry.pending.verificationPaused) {
           if (_shownVerificationPrompts.add(entry.key)) {
-            _openCashVerification(entry.account);
+            _openCashVerification(entry.account, automatic: true);
             return;
           }
         }
@@ -91,8 +93,18 @@ class _AccountsPageState extends State<AccountsPage> {
     });
   }
 
-  Future<void> _openCashVerification(AccountData data) async {
+  void _acknowledgeReminders() {
+    if (widget.onAcknowledgeReminders != null) {
+      widget.onAcknowledgeReminders!();
+    } else {
+      _verificationQueue.acknowledgeReminders();
+    }
+  }
+
+  Future<void> _openCashVerification(AccountData data,
+      {bool automatic = false}) async {
     if (_verificationDialogOpen || !data.cashNeedsVerification) return;
+    if (!automatic) _acknowledgeReminders();
     _verificationDialogOpen = true;
     try {
       final message = await showDialog<String>(
@@ -108,6 +120,8 @@ class _AccountsPageState extends State<AccountsPage> {
                 account: data,
                 queuePosition: position < 0 ? null : position + 1,
                 queueLength: entries.length,
+                remindersAcknowledged: _verificationQueue.reminderCount == 0,
+                onAcknowledgeReminders: _acknowledgeReminders,
                 onLogged: widget.onLogged,
                 onDataUpdated: () {
                   _verificationQueue.synchronize(widget.accountsData);
@@ -167,6 +181,16 @@ class _AccountsPageState extends State<AccountsPage> {
                             },
                       child: const Text('处理下一项')),
                 ]),
+                Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                        onPressed: _verificationQueue.reminderCount == 0
+                            ? null
+                            : _acknowledgeReminders,
+                        icon: const Icon(Icons.notifications_off_outlined),
+                        label: Text(_verificationQueue.reminderCount == 0
+                            ? '已接手，提醒已停止'
+                            : '我来处理，停止提醒'))),
                 if (!compact)
                   ConstrainedBox(
                       constraints: const BoxConstraints(maxHeight: 160),

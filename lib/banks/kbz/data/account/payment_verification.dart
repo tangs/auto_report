@@ -15,6 +15,8 @@ class KbzPaymentVerification {
   final String note;
   final String sessionTag;
   final DateTime createdAt;
+  bool reminderAcknowledged;
+  DateTime? reminderStartedAt;
   String type;
   String message;
   bool verified;
@@ -33,6 +35,8 @@ class KbzPaymentVerification {
     this.verified = false,
     DateTime? resendAfter,
     DateTime? createdAt,
+    this.reminderAcknowledged = false,
+    this.reminderStartedAt,
   })  : createdAt = createdAt ?? DateTime.now(),
         resendAfter =
             resendAfter ?? DateTime.now().add(const Duration(seconds: 180));
@@ -49,6 +53,11 @@ class KbzPaymentVerification {
       type: json['type'] as String,
       message: json['message'] as String,
       verified: json['verified'] == true,
+      reminderAcknowledged: json['reminderAcknowledged'] == true,
+      reminderStartedAt: json['reminderStartedAt'] is int
+          ? DateTime.fromMillisecondsSinceEpoch(
+              json['reminderStartedAt'] as int)
+          : null,
       createdAt:
           DateTime.fromMillisecondsSinceEpoch(json['createdAt'] as int? ?? 0),
       resendAfter:
@@ -72,6 +81,8 @@ class KbzPaymentVerification {
         'note': note,
         'sessionTag': sessionTag,
         'createdAt': createdAt.millisecondsSinceEpoch,
+        'reminderAcknowledged': reminderAcknowledged,
+        'reminderStartedAt': reminderStartedAt?.millisecondsSinceEpoch,
         'type': type,
         'message': message,
         'verified': verified,

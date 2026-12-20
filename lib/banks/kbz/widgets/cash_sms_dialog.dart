@@ -12,13 +12,17 @@ class KbzCashSmsDialog extends StatefulWidget {
   final VoidCallback onDataUpdated;
   final int? queuePosition;
   final int? queueLength;
+  final bool remindersAcknowledged;
+  final VoidCallback? onAcknowledgeReminders;
   const KbzCashSmsDialog(
       {super.key,
       required this.account,
       required this.onLogged,
       required this.onDataUpdated,
       this.queuePosition,
-      this.queueLength});
+      this.queueLength,
+      this.remindersAcknowledged = false,
+      this.onAcknowledgeReminders});
 
   @override
   State<KbzCashSmsDialog> createState() => _KbzCashSmsDialogState();
@@ -54,6 +58,7 @@ class _KbzCashSmsDialogState extends State<KbzCashSmsDialog> {
   }
 
   void _cancel() {
+    widget.onAcknowledgeReminders?.call();
     widget.account.pauseCashVerification();
     widget.onDataUpdated();
     Navigator.pop(context);
@@ -61,6 +66,7 @@ class _KbzCashSmsDialogState extends State<KbzCashSmsDialog> {
 
   Future<void> _submit() async {
     if (_busy) return;
+    widget.onAcknowledgeReminders?.call();
     final pending = widget.account.pendingCashResult;
     setState(() {
       _busy = true;
@@ -95,6 +101,7 @@ class _KbzCashSmsDialogState extends State<KbzCashSmsDialog> {
 
   Future<void> _resend() async {
     if (_busy) return;
+    widget.onAcknowledgeReminders?.call();
     setState(() {
       _busy = true;
       _error = null;
@@ -127,6 +134,11 @@ class _KbzCashSmsDialogState extends State<KbzCashSmsDialog> {
     final verified = verification?.verified == true;
     return PopScope(
       canPop: !_busy,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop && widget.account.cashNeedsVerification) {
+          widget.onAcknowledgeReminders?.call();
+        }
+      },
       child: AlertDialog(
         title: const Text('KBZ 退款短信验证'),
         content: SizedBox(
@@ -136,6 +148,15 @@ class _KbzCashSmsDialogState extends State<KbzCashSmsDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (widget.onAcknowledgeReminders != null)
+                    TextButton.icon(
+                        onPressed: widget.remindersAcknowledged
+                            ? null
+                            : widget.onAcknowledgeReminders,
+                        icon: const Icon(Icons.notifications_off_outlined),
+                        label: Text(widget.remindersAcknowledged
+                            ? '已接手，提醒已停止'
+                            : '我来处理，停止提醒')),
                   if (widget.queuePosition != null)
                     Text(
                         '待处理队列：第 ${widget.queuePosition} 项 / 共 ${widget.queueLength} 项'),
@@ -163,7 +184,11 @@ class _KbzCashSmsDialogState extends State<KbzCashSmsDialog> {
                         autofillHints: const [AutofillHints.oneTimeCode],
                         maxLength: 6,
                         decoration: const InputDecoration(labelText: '短信验证码'),
-                        onChanged: (_) => setState(() {})),
+                        onTap: widget.onAcknowledgeReminders,
+                        onChanged: (_) {
+                          widget.onAcknowledgeReminders?.call();
+                          setState(() {});
+                        }),
                     TextButton(
                         onPressed: !_busy && seconds == 0 ? _resend : null,
                         child: Text(

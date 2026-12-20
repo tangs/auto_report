@@ -82,11 +82,13 @@ void main() {
     queue.synchronize([account, account]);
     expect(queue.length, 1);
     expect(queue.entries.single.pending.verificationPaused, isTrue);
+    final originalStart = queue.reminderStartedAt;
     final restored = fixture.makeAccount(
         account.sender as fixture.FixtureSender,
         phone: account.phoneNumber);
     queue.synchronize([restored]);
     expect(queue.length, 1);
+    expect(queue.reminderStartedAt, originalStart);
     expect(
         queue.entries.single.verification.createdAt.millisecondsSinceEpoch, 10);
     queue.dispose();
@@ -133,9 +135,82 @@ void main() {
     expect(KbzPaymentVerification.fromJson(original.toJson()).createdAt,
         original.createdAt);
     final old = original.toJson()..remove('createdAt');
+    old.remove('reminderAcknowledged');
+    old.remove('reminderStartedAt');
     expect(
         KbzPaymentVerification.fromJson(old).createdAt.millisecondsSinceEpoch,
         0);
+    expect(KbzPaymentVerification.fromJson(old).reminderAcknowledged, isFalse);
+    expect(KbzPaymentVerification.fromJson(old).reminderStartedAt, isNull);
+  });
+
+  test(
+      'taking over preserves queued tasks and persists silence; new tasks start a new cycle',
+      () {
+    final queue = KbzVerificationQueue();
+    final first = task('09900000001', 1);
+    queue.synchronize([first]);
+    final originalStart = queue.reminderStartedAt;
+    expect(queue.reminderCount, 1);
+    final second = task('09900000002', 2);
+    queue.synchronize([first, second]);
+    expect(second.pendingCashResult!.verification!.reminderStartedAt,
+        originalStart);
+    first.pendingCashResult = null;
+    queue.synchronize([first, second]);
+    expect(queue.reminderStartedAt, originalStart);
+    queue.acknowledgeReminders();
+    expect(queue.length, 1);
+    expect(queue.reminderCount, 0);
+    expect(second.pendingCashResult!.isSuccess, isNull);
+    expect(second.cashSuccessCnt, 0);
+    expect(second.cashFailCnt, 0);
+    final restored = fixture.makeAccount(second.sender as fixture.FixtureSender,
+        phone: second.phoneNumber);
+    queue.synchronize([restored]);
+    expect(queue.reminderCount, 0);
+    expect(
+        restored.pendingCashResult!.verification!.reminderAcknowledged, isTrue);
+    final third = task('09900000003', 3);
+    queue.synchronize([restored, third]);
+    expect(queue.length, 2);
+    expect(queue.reminderCount, 1);
+    expect(queue.reminderStartedAt!.isAfter(originalStart!), isTrue);
+    queue.dispose();
+  });
+
+  testWidgets(
+      'starting to enter a code acknowledges attention without submitting a payment',
+      (tester) async {
+    final account = task('09900000001', 10);
+    final queue = KbzVerificationQueue()..synchronize([account]);
+    addTearDown(queue.dispose);
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: AccountsPage(
+                verificationQueue: queue,
+                accountsData: [account],
+                platforms: const [],
+                onRemoved: (_) {},
+                onLogged: (_) {},
+                onReLogin: (
+                    {phoneNumber = '',
+                    pin = '',
+                    id = '',
+                    token = '',
+                    remark = ''}) {}))));
+    await tester.pumpAndSettle();
+    expect(queue.reminderCount, 1);
+    await tester.enterText(find.byType(TextField).first, '123');
+    await tester.pumpAndSettle();
+    expect(queue.reminderCount, 0);
+    expect(queue.length, 1);
+    expect(find.text('123'), findsOneWidget);
+    expect(account.pendingCashResult!.isSuccess, isNull);
+    expect(account.pendingCashResult!.verification!.verified, isFalse);
+    expect(account.cashSuccessCnt, 0);
+    await tester.tap(find.text('取消并暂停'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets(
@@ -147,9 +222,12 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     final newest = task('09900000001', 20);
     final oldest = task('09900000002', 10);
+    final queue = KbzVerificationQueue()..synchronize([newest, oldest]);
+    addTearDown(queue.dispose);
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(
             body: AccountsPage(
+                verificationQueue: queue,
                 accountsData: [newest, oldest],
                 platforms: const [],
                 onRemoved: (_) {},
@@ -163,6 +241,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('当前手机号：${oldest.phoneNumber}'), findsOneWidget);
     expect(find.text('待处理队列：第 1 项 / 共 2 项'), findsOneWidget);
+    // An automatic popup and autofocus are not evidence of user attention.
+    expect(queue.reminderCount, 2);
+    await tester.tap(find.descendant(
+        of: find.byType(AlertDialog), matching: find.text('我来处理，停止提醒')));
+    await tester.pumpAndSettle();
+    expect(queue.reminderCount, 0);
+    expect(queue.length, 2);
+    expect(oldest.pendingCashResult!.isSuccess, isNull);
+    expect(
+        find.descendant(
+            of: find.byType(AlertDialog), matching: find.text('已接手，提醒已停止')),
+        findsOneWidget);
     tester.view.viewInsets = const FakeViewPadding(bottom: 350);
     addTearDown(tester.view.resetViewInsets);
     await tester.pumpAndSettle();

@@ -25,19 +25,23 @@ class VerificationReminderService : Service() {
     companion object {
         private const val PREFS = "verification_reminder"
         private const val COUNT = "pending_count"
+        private const val STARTED_AT = "started_at"
         private const val CHANNEL = "pending_verification"
         private const val NOTIFICATION_ID = 110
-        private const val INTERVAL_MS = 60_000L
-        private const val DURATION_MS = 10_000L
 
         fun pendingCount(context: Context): Int =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(COUNT, 0)
 
-        fun update(context: Context, count: Int) {
+        fun update(context: Context, count: Int, startedAt: Long? = null) {
             // Commit before starting: a delayed start must read the latest count,
             // including a subsequent zero, rather than replaying a stale Intent.
-            check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putInt(COUNT, count).commit()) { "Could not save reminder queue count" }
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val start = if (count == 0) 0L else startedAt
+                ?: prefs.getLong(STARTED_AT, 0L).takeIf { prefs.getInt(COUNT, 0) > 0 && it > 0 }
+                ?: System.currentTimeMillis()
+            check(prefs.edit().putInt(COUNT, count).putLong(STARTED_AT, start).commit()) {
+                "Could not save reminder queue count"
+            }
             val intent = Intent(context, VerificationReminderService::class.java)
             if (count == 0) context.stopService(intent)
             else if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
@@ -46,7 +50,7 @@ class VerificationReminderService : Service() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private var scheduled = false
+    private var scheduledStart: Long? = null
     private var player: MediaPlayer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Suppress("DEPRECATION")
@@ -61,10 +65,12 @@ class VerificationReminderService : Service() {
                 stopSelf()
                 return
             }
-            // Bound the wake lock even if a future scheduler callback is lost.
-            wakeLock?.acquire(INTERVAL_MS + DURATION_MS + 5_000L)
-            playAlert()
-            handler.postDelayed(this, INTERVAL_MS)
+            val start = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(STARTED_AT, System.currentTimeMillis())
+            val phase = VerificationReminderSchedule.at(start, System.currentTimeMillis())
+            // Hold only until the next phase boundary, with a bounded timeout.
+            wakeLock?.acquire(phase.nextTickMs + 5_000L)
+            if (phase.ringForMs > 0) playAlert(phase.ringForMs) else stopAlert()
+            handler.postDelayed(this, phase.nextTickMs)
         }
     }
 
@@ -92,8 +98,11 @@ class VerificationReminderService : Service() {
             return START_NOT_STICKY
         }
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(count))
-        if (!scheduled) {
-            scheduled = true
+        val start = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(STARTED_AT, 0L)
+        if (scheduledStart != start) {
+            scheduledStart = start
+            handler.removeCallbacks(tick)
+            stopAlert()
             handler.post(tick)
         }
         return START_STICKY
@@ -108,15 +117,15 @@ class VerificationReminderService : Service() {
             else @Suppress("DEPRECATION") Notification.Builder(this)
         return builder.setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("待处理验证码：$count 项")
-            .setContentText("点击返回应用处理；每分钟振动并响铃 10 秒")
+            .setContentText("前150秒持续提醒，之后每分钟5秒；请打开应用点击“我来处理”")
             .setContentIntent(pendingIntent).setOngoing(true).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setCategory(Notification.CATEGORY_REMINDER).build()
     }
 
-    private fun playAlert() {
+    private fun playAlert(durationMs: Long) {
         stopAlert()
-        handler.postDelayed(stopBurst, DURATION_MS)
+        handler.postDelayed(stopBurst, durationMs)
         try {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
@@ -144,8 +153,8 @@ class VerificationReminderService : Service() {
         try {
             if (vibrator.hasVibrator()) {
                 if (Build.VERSION.SDK_INT >= 26) vibrator.vibrate(
-                    VibrationEffect.createOneShot(DURATION_MS, VibrationEffect.DEFAULT_AMPLITUDE), audioAttributes)
-                else @Suppress("DEPRECATION") vibrator.vibrate(DURATION_MS, audioAttributes)
+                    VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE), audioAttributes)
+                else @Suppress("DEPRECATION") vibrator.vibrate(durationMs, audioAttributes)
             }
         } catch (error: Exception) {
             Log.w("VerificationReminder", "Vibration unavailable", error)
