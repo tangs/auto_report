@@ -10,11 +10,15 @@ class KbzCashSmsDialog extends StatefulWidget {
   final AccountData account;
   final ValueChanged<LogItem> onLogged;
   final VoidCallback onDataUpdated;
+  final int? queuePosition;
+  final int? queueLength;
   const KbzCashSmsDialog(
       {super.key,
       required this.account,
       required this.onLogged,
-      required this.onDataUpdated});
+      required this.onDataUpdated,
+      this.queuePosition,
+      this.queueLength});
 
   @override
   State<KbzCashSmsDialog> createState() => _KbzCashSmsDialogState();
@@ -132,6 +136,9 @@ class _KbzCashSmsDialogState extends State<KbzCashSmsDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (widget.queuePosition != null)
+                    Text(
+                        '待处理队列：第 ${widget.queuePosition} 项 / 共 ${widget.queueLength} 项'),
                   SelectableText('当前手机号：${widget.account.phoneNumber}\n'
                       '收款手机号：${pending?.task.cashAccount ?? ''}\n'
                       '金额：${pending?.task.money ?? ''}\n'

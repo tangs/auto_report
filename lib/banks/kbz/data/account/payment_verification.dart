@@ -14,6 +14,7 @@ class KbzPaymentVerification {
   final String amount;
   final String note;
   final String sessionTag;
+  final DateTime createdAt;
   String type;
   String message;
   bool verified;
@@ -31,7 +32,9 @@ class KbzPaymentVerification {
     required this.message,
     this.verified = false,
     DateTime? resendAfter,
-  }) : resendAfter =
+    DateTime? createdAt,
+  })  : createdAt = createdAt ?? DateTime.now(),
+        resendAfter =
             resendAfter ?? DateTime.now().add(const Duration(seconds: 180));
 
   factory KbzPaymentVerification.fromJson(Map<String, dynamic> json) {
@@ -46,6 +49,8 @@ class KbzPaymentVerification {
       type: json['type'] as String,
       message: json['message'] as String,
       verified: json['verified'] == true,
+      createdAt:
+          DateTime.fromMillisecondsSinceEpoch(json['createdAt'] as int? ?? 0),
       resendAfter:
           DateTime.fromMillisecondsSinceEpoch(json['resendAfter'] as int),
     );
@@ -66,6 +71,7 @@ class KbzPaymentVerification {
         'amount': amount,
         'note': note,
         'sessionTag': sessionTag,
+        'createdAt': createdAt.millisecondsSinceEpoch,
         'type': type,
         'message': message,
         'verified': verified,

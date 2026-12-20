@@ -4,6 +4,8 @@ import 'dart:collection';
 import 'package:auto_report/banks/kbz/config/config.dart';
 import 'package:auto_report/banks/kbz/data/account/account_data.dart';
 import 'package:auto_report/banks/kbz/data/account/accounts.dart';
+import 'package:auto_report/banks/kbz/data/account/verification_queue.dart';
+import 'package:auto_report/services/verification_reminder.dart';
 import 'package:auto_report/manager/data_manager.dart';
 import 'package:auto_report/model/data/log/log_item.dart';
 import 'package:auto_report/model/pages/log_page.dart';
@@ -30,12 +32,14 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   // int _counter = 0;
   int _navIndex = 0;
 
   // List<AccountData> accountsData = [];
   final accounts = Accounts();
+  final _verificationQueue = KbzVerificationQueue();
+  final _verificationReminder = VerificationReminder();
   final _logs = LinkedList<LogItem>();
 
   late PageController _pageViewController;
@@ -45,6 +49,9 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _verificationReminder.addListener(_reminderChanged);
+    _synchronizeVerificationQueue();
     _pageViewController = PageController();
     logger.i('initState');
     Timer.periodic(const Duration(milliseconds: 500), (timer) {
@@ -55,18 +62,41 @@ class _HomePageState extends State<HomePage> {
       for (final info in accounts.accountsData) {
         info.update(() {
           if (!mounted) return;
+          _synchronizeVerificationQueue();
           setState(() => accounts.accountsData = accounts.accountsData);
         }, addLog);
       }
+      _synchronizeVerificationQueue();
       // logger.i('update');
     });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _verificationReminder.removeListener(_reminderChanged);
+    _verificationReminder.dispose();
+    _verificationQueue.dispose();
     super.dispose();
     _pageViewController.dispose();
     logger.i('dispose');
+  }
+
+  void _synchronizeVerificationQueue({bool forceReminder = false}) {
+    _verificationQueue.synchronize(accounts.accountsData);
+    unawaited(_verificationReminder.synchronize(_verificationQueue.length,
+        force: forceReminder));
+  }
+
+  void _reminderChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _synchronizeVerificationQueue(forceReminder: true);
+    }
   }
 
   void newAccount({
@@ -141,9 +171,14 @@ class _HomePageState extends State<HomePage> {
               children: <Widget>[
                 AccountsPage(
                   accountsData: accounts.accountsData,
+                  verificationQueue: _verificationQueue,
+                  reminderError: _verificationReminder.error,
+                  onOpenNotificationSettings:
+                      _verificationReminder.openNotificationSettings,
                   platforms: widget.platforms,
                   onRemoved: (account) {
                     setState(() => accounts.update());
+                    _synchronizeVerificationQueue();
                     addLog(
                       LogItem(
                         type: LogItemType.deleteAccount,

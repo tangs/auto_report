@@ -1,4 +1,5 @@
 import 'package:auto_report/banks/kbz/data/account/account_data.dart';
+import 'package:auto_report/banks/kbz/data/account/verification_queue.dart';
 import 'package:auto_report/banks/kbz/widgets/cash_sms_dialog.dart';
 import 'package:auto_report/manager/data_manager.dart';
 import 'package:auto_report/model/data/log/log_item.dart';
@@ -16,6 +17,9 @@ class AccountsPage extends StatefulWidget {
   final ValueChanged<AccountData> onRemoved;
   final ReLoginCallback onReLogin;
   final ValueChanged<LogItem> onLogged;
+  final KbzVerificationQueue? verificationQueue;
+  final String? reminderError;
+  final VoidCallback? onOpenNotificationSettings;
 
   const AccountsPage({
     super.key,
@@ -24,6 +28,9 @@ class AccountsPage extends StatefulWidget {
     required this.onRemoved,
     required this.onReLogin,
     required this.onLogged,
+    this.verificationQueue,
+    this.reminderError,
+    this.onOpenNotificationSettings,
   });
 
   @override
@@ -35,10 +42,28 @@ class _AccountsPageState extends State<AccountsPage> {
   bool _verificationDialogOpen = false;
   bool _promptScheduled = false;
   final _shownVerificationPrompts = <String>{};
+  late final KbzVerificationQueue _verificationQueue;
+  late final bool _ownsQueue;
 
   @override
   void initState() {
     super.initState();
+    _ownsQueue = widget.verificationQueue == null;
+    _verificationQueue = widget.verificationQueue ?? KbzVerificationQueue();
+    if (_ownsQueue) _verificationQueue.synchronize(widget.accountsData);
+    _verificationQueue.addListener(_queueChanged);
+    _scheduleVerificationPrompt();
+  }
+
+  @override
+  void dispose() {
+    _verificationQueue.removeListener(_queueChanged);
+    if (_ownsQueue) _verificationQueue.dispose();
+    super.dispose();
+  }
+
+  void _queueChanged() {
+    if (mounted) setState(() {});
     _scheduleVerificationPrompt();
   }
 
@@ -54,16 +79,11 @@ class _AccountsPageState extends State<AccountsPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _promptScheduled = false;
       if (!mounted || _verificationDialogOpen) return;
-      for (final data in widget.accountsData) {
-        final pending = data.pendingCashResult;
-        if (!data.needRemove &&
-            data.cashNeedsVerification &&
-            !pending!.verificationPaused &&
-            pending.verification!.type == 'MESSAGE') {
-          final key =
-              '${identityHashCode(data)}:${pending.task.withdrawalsId}:${pending.verification!.businessUniqueId}';
-          if (_shownVerificationPrompts.add(key)) {
-            _openCashVerification(data);
+      if (_ownsQueue) _verificationQueue.synchronize(widget.accountsData);
+      for (final entry in _verificationQueue.entries) {
+        if (!entry.pending.verificationPaused) {
+          if (_shownVerificationPrompts.add(entry.key)) {
+            _openCashVerification(entry.account);
             return;
           }
         }
@@ -78,13 +98,23 @@ class _AccountsPageState extends State<AccountsPage> {
       final message = await showDialog<String>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => KbzCashSmsDialog(
-          account: data,
-          onLogged: widget.onLogged,
-          onDataUpdated: () {
-            if (mounted) setState(() {});
-          },
-        ),
+        builder: (_) => AnimatedBuilder(
+            animation: _verificationQueue,
+            builder: (_, __) {
+              final entries = _verificationQueue.entries;
+              final position =
+                  entries.indexWhere((entry) => identical(entry.account, data));
+              return KbzCashSmsDialog(
+                account: data,
+                queuePosition: position < 0 ? null : position + 1,
+                queueLength: entries.length,
+                onLogged: widget.onLogged,
+                onDataUpdated: () {
+                  _verificationQueue.synchronize(widget.accountsData);
+                  if (mounted) setState(() {});
+                },
+              );
+            }),
       );
       if (!mounted) return;
       setState(() {});
@@ -105,8 +135,79 @@ class _AccountsPageState extends State<AccountsPage> {
       }
     } finally {
       _verificationDialogOpen = false;
-      if (mounted) _scheduleVerificationPrompt();
+      if (mounted) {
+        setState(() {});
+        _scheduleVerificationPrompt();
+      }
     }
+  }
+
+  Widget _buildVerificationQueue({bool compact = false}) {
+    final entries = _verificationQueue.entries;
+    if (entries.isEmpty) return const SizedBox.shrink();
+    return Card(
+        margin: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+        child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(children: [
+                  const Icon(Icons.sms_outlined),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('待处理验证码队列（${entries.length}）')),
+                  TextButton(
+                      onPressed: _verificationDialogOpen
+                          ? null
+                          : () {
+                              final entry = entries.firstWhere(
+                                  (item) => !item.pending.verificationPaused,
+                                  orElse: () => entries.first);
+                              _openCashVerification(entry.account);
+                            },
+                      child: const Text('处理下一项')),
+                ]),
+                if (!compact)
+                  ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 160),
+                      child: ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: entries.length,
+                          itemBuilder: (_, index) {
+                            final entry = entries[index];
+                            final busy = entry.account.isCashVerificationBusy;
+                            final status = busy
+                                ? '处理中'
+                                : entry.verification.verified
+                                    ? '已验证，待继续'
+                                    : entry.pending.verificationPaused
+                                        ? '已暂停，待处理'
+                                        : '等待验证码';
+                            return ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                    '${index + 1}. ${entry.account.phoneNumber} · ${entry.pending.task.money}'),
+                                subtitle: Text(
+                                    '退款 ${entry.pending.task.withdrawalsId} · $status'),
+                                trailing: TextButton(
+                                    onPressed: _verificationDialogOpen || busy
+                                        ? null
+                                        : () => _openCashVerification(
+                                            entry.account),
+                                    child: const Text('处理')));
+                          })),
+                if (widget.reminderError != null)
+                  Row(children: [
+                    Expanded(
+                        child: Text(widget.reminderError!,
+                            style: const TextStyle(color: Colors.orange))),
+                    TextButton(
+                        onPressed: widget.onOpenNotificationSettings,
+                        child: const Text('通知设置'))
+                  ]),
+              ],
+            )));
   }
 
   Future<void> _reviewCashResult(AccountData data) async {
@@ -292,7 +393,10 @@ class _AccountsPageState extends State<AccountsPage> {
             Switch(
               value: !data.disableCash,
               activeColor: Colors.red,
-              onChanged: data.cashNeedsReview || data.cashNeedsVerification || data.isCashVerificationBusy || data.cashStateUnavailable
+              onChanged: data.cashNeedsReview ||
+                      data.cashNeedsVerification ||
+                      data.isCashVerificationBusy ||
+                      data.cashStateUnavailable
                   ? null
                   : (bool value) {
                       setState(() => data.disableCash = !value);
@@ -317,11 +421,11 @@ class _AccountsPageState extends State<AccountsPage> {
                   ? 'Cash: journal unavailable; transfers blocked'
                   : data.cashNeedsVerification
                       ? 'Cash: 等待短信验证（已暂停）'
-                  : data.cashNeedsReview
-                      ? 'Cash: result awaiting verification'
-                      : data.pendingCashResult?.isSuccess == null
-                          ? 'Cash: payment in progress'
-                          : 'Cash: result callback pending'),
+                      : data.cashNeedsReview
+                          ? 'Cash: result awaiting verification'
+                          : data.pendingCashResult?.isSuccess == null
+                              ? 'Cash: payment in progress'
+                              : 'Cash: result callback pending'),
               if (data.cashNeedsReview)
                 TextButton.icon(
                   onPressed: () => _reviewCashResult(data),
@@ -330,7 +434,9 @@ class _AccountsPageState extends State<AccountsPage> {
                 ),
               if (data.cashNeedsVerification)
                 TextButton.icon(
-                  onPressed: data.isCashVerificationBusy ? null : () => _openCashVerification(data),
+                  onPressed: data.isCashVerificationBusy
+                      ? null
+                      : () => _openCashVerification(data),
                   icon: const Icon(Icons.sms_outlined),
                   label: const Text('继续验证'),
                 ),
@@ -566,11 +672,13 @@ class _AccountsPageState extends State<AccountsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        _buildFilter(),
-        Flexible(child: ListView(children: _buildList())),
-      ],
-    );
+    return LayoutBuilder(
+        builder: (context, constraints) => Column(
+              children: [
+                _buildVerificationQueue(compact: constraints.maxHeight < 360),
+                _buildFilter(),
+                Flexible(child: ListView(children: _buildList())),
+              ],
+            ));
   }
 }
