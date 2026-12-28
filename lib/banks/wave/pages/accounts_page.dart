@@ -440,7 +440,7 @@ class _AccountsPageState extends State<AccountsPage> {
         if (WaveTnxHistoryWebClient.handleBridgeMessage(message.message)) {
           return;
         }
-        logger.i(message.message);
+        logger.i('[WAVE_BRIDGE] Unmatched message');
         if (!mounted) return;
         setState(() {
           resultText = message.message;
@@ -454,31 +454,17 @@ class _AccountsPageState extends State<AccountsPage> {
       final isInjectedTnxLog = text.contains('[AUTO_REPORT_TNX]');
 
       if (isInjectedTnxLog) {
-        logger.i('[WAVE_WEB_CONSOLE] $text');
-        return;
-      }
-
-      if (isPageTnxLog && text.startsWith('Response:')) {
-        final lineBreak = text.indexOf('\n');
-        final summary = lineBreak < 0
-            ? text.trim()
-            : text.substring(0, lineBreak).trim();
-        final body = lineBreak < 0 ? '' : text.substring(lineBreak + 1).trim();
-        logger.i('[WAVE_PAGE_RESPONSE] $summary');
-        if (body.isNotEmpty) {
-          logger.i('[WAVE_PAGE_BODY] $body');
-        }
-        return;
-      }
-
-      if (isPageTnxLog) {
-        logger.i('[WAVE_PAGE_REQUEST] $text');
+        logger.i('[WAVE_WEB_CONSOLE] Order sync event');
+      } else if (isPageTnxLog) {
+        logger.i(text.startsWith('Response:')
+            ? '[WAVE_PAGE_RESPONSE] Order history'
+            : '[WAVE_PAGE_REQUEST] Order history');
       }
     });
     await controller.setNavigationDelegate(
       NavigationDelegate(
         onPageFinished: (url) {
-          logger.i('page finished: $url');
+          logger.i('[WAVE_PAGE] Finished loading');
           final uri = Uri.tryParse(url);
           if (uri?.scheme == 'https' &&
               uri?.host == 'api.wavemoney.io' &&
@@ -882,13 +868,16 @@ class _AccountsPageState extends State<AccountsPage> {
           null,
         ),
         _buildSub(
-          'Orders update time',
+          'Last successful order sync',
           data.lastUpdateTime.microsecondsSinceEpoch == 0
               ? 'never updated'
               : dateFormat.format(data.lastUpdateTime),
           null,
           null,
         ),
+        if (data.orderSync.error != null)
+          Text(data.orderSync.error!,
+              style: const TextStyle(color: Colors.red)),
         Visibility(
           visible: showDetail,
           child: Column(children: _buildDetails(data)),

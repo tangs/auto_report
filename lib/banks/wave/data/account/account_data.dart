@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'order_sync_status.dart';
+
 import 'package:auto_report/banks/wave/config/config.dart';
 import 'package:auto_report/banks/wave/data/account/histories_response.dart';
 import 'package:auto_report/banks/wave/pages/accounts_page.dart';
@@ -181,7 +183,8 @@ class AccountData implements Account {
     }
   }
 
-  var lastUpdateTime = DateTime.fromMicrosecondsSinceEpoch(0);
+  final orderSync = OrderSyncStatus();
+  DateTime get lastUpdateTime => orderSync.lastSuccess;
   var lastGetCashListTime = DateTime.fromMicrosecondsSinceEpoch(0);
   var lastRechargeTransferTime = DateTime.fromMicrosecondsSinceEpoch(0);
   var lastUpdateBalanceTime = DateTime.fromMicrosecondsSinceEpoch(0);
@@ -408,38 +411,6 @@ class AccountData implements Account {
 
   String? _orderWmtMfs;
 
-  void _logTnxResponse(Map<String, dynamic> response, String clientAppVersion) {
-    final responseBody = response["body"];
-    String bodyText;
-    if (responseBody == null) {
-      bodyText = "(empty)";
-    } else if (responseBody is String) {
-      bodyText = responseBody;
-    } else {
-      bodyText = const JsonEncoder.withIndent("  ").convert(responseBody);
-    }
-
-    logger.i(
-      "[WAVE_TNX_RESPONSE] appVersion=$clientAppVersion, "
-      "status=${response["status"]}, "
-      "limit=${response["requestLimit"]}, "
-      "offset=${response["requestOffset"]}, "
-      "contentType=${response["contentType"]}, "
-      "cfRay=${response["cfRay"]}, bodyLength=${bodyText.length}",
-    );
-
-    const chunkSize = 2800;
-    final partCount = max(1, (bodyText.length / chunkSize).ceil());
-    for (var part = 0; part < partCount; part++) {
-      final start = part * chunkSize;
-      final end = min(start + chunkSize, bodyText.length);
-      logger.i(
-        "[WAVE_TNX_RESPONSE_BODY ${part + 1}/$partCount]\n"
-        "${bodyText.substring(start, end)}",
-      );
-    }
-  }
-
   /// return [isSuccess, hasUnreadOrder]
   Future<Tuple2<bool, bool>> getOrders(
     List<HistoriesResponseResponseMapTnxHistoryList> waitReportList, {
@@ -458,36 +429,13 @@ class AccountData implements Account {
         offset: offset,
         wmtMfs: orderWmtMfs,
       );
-      final clientAppVersion =
-          ret1["clientAppVersion"] ?? DataManager().appVersion ?? "unknown";
-      ret1["clientAppVersion"] = clientAppVersion;
-      _logTnxResponse(ret1, clientAppVersion);
-      final retJson = jsonEncode(ret1);
-      logger.i("retJson: $retJson");
-
-      final state = ret1["status"];
-      if (state != 200) {
-        final contentType = ret1["contentType"];
-        final cfRay = ret1["cfRay"];
-        final responseBody = ret1["body"];
-        final bodyText = responseBody is String
-            ? responseBody
-            : jsonEncode(responseBody);
-        final bodyPreview = bodyText.length > 500
-            ? bodyText.substring(0, 500)
-            : bodyText;
-        logger.i(
-          "state check fail, appVersion: $clientAppVersion, state: $state, "
-          "contentType: $contentType, "
-          "cfRay: $cfRay, origin: ${ret1["origin"]}, "
-          "href: ${ret1["href"]}, userAgent: ${ret1["userAgent"]}, "
-          "platform: ${ret1["platform"]}, "
-          "requestLimit: ${ret1["requestLimit"]}, "
-          "requestOffset: ${ret1["requestOffset"]}, "
-          "cloudflareBlocked: ${ret1["cloudflareBlocked"]}, "
-          "retryAfterSeconds: ${ret1["retryAfterSeconds"]}, "
-          "body: $bodyPreview",
-        );
+      logger.i(OrderSyncStatus.summary(ret1));
+      if (ret1['status'] != 200) {
+        final message = OrderSyncStatus.failureMessage(ret1);
+        if (ret1['blockedUntil'] == null) {
+          onLogged(_getLogItem(type: LogItemType.err, content: message));
+        }
+        orderSync.error = message;
         return const Tuple2(false, false);
       }
       final nextWmtMfs = ret1["nextWmtMfs"];
@@ -591,15 +539,18 @@ class AccountData implements Account {
       final tnxHistoryList = histories.responseMap?.tnxHistoryList
         ?..sort((a, b) => a?.compareTo(b) ?? 0);
 
+      if (tnxHistoryList == null) {
+        orderSync.error = 'Order sync failed: missing transaction list';
+        return const Tuple2(false, false);
+      }
+
       // The initial cursor must use the newest transaction of any type.
       // Filtering to incoming orders here would turn a valid page containing
       // only outgoing transactions into the sentinel 1970/-1 state.
       if (_lasttransDate == null) {
-        final initialTransactions =
-            tnxHistoryList
-                ?.whereType<HistoriesResponseResponseMapTnxHistoryList>()
-                .toList() ??
-            [];
+        final initialTransactions = tnxHistoryList
+            .whereType<HistoriesResponseResponseMapTnxHistoryList>()
+            .toList();
         if (initialTransactions.isNotEmpty) {
           initialTransactions.sort((a, b) => a.compareTo(b));
           waitReportList.add(initialTransactions.last);
@@ -608,23 +559,20 @@ class AccountData implements Account {
       }
 
       // final tnxHistoryList = histories?..sort((a, b) => a?.compareTo(b) ?? 0);
-      final cells =
-          tnxHistoryList
-                    ?.where((cell) => cell?.isReceve() ?? false)
-                    .cast<HistoriesResponseResponseMapTnxHistoryList>()
-                    .where((cell) {
-                      final time = cell.toDateTime();
-                      return time.isAfter(lastTime);
-                    })
-                    .toList() ??
-                []
-            ..sort((a, b) => a.compareTo(b));
+      final cells = tnxHistoryList
+          .where((cell) => cell?.isReceve() ?? false)
+          .cast<HistoriesResponseResponseMapTnxHistoryList>()
+          .where((cell) {
+        final time = cell.toDateTime();
+        return time.isAfter(lastTime);
+      }).toList()
+        ..sort((a, b) => a.compareTo(b));
       if (cells.isEmpty) return const Tuple2(true, false);
 
       waitReportList.addAll(cells);
       // 没有多余订单了
-      if ((tnxHistoryList?.length ?? 0) < 20) return const Tuple2(true, false);
-      final ret = !tnxHistoryList!
+      if (tnxHistoryList.length < 20) return const Tuple2(true, false);
+      final ret = !tnxHistoryList
           .where((cell) => cell?.isReceve() ?? false)
           .any((cell) => !cell!.toDateTime().isAfter(lastTime));
       return Tuple2(true, ret);
@@ -662,7 +610,7 @@ class AccountData implements Account {
         _orderWmtMfs = null;
       }
       if (!disableReport &&
-          DateTime.now().difference(lastUpdateTime).inSeconds >=
+          DateTime.now().difference(orderSync.lastAttempt).inSeconds >=
               orderRefreshTime) {
         logger.i('start get orders, phone: $phoneNumber');
         await _updateOrder(dataUpdated, onLogged);
@@ -737,6 +685,7 @@ class AccountData implements Account {
     dataUpdated?.call();
 
     _updatingOrder = true;
+    orderSync.error = null;
     try {
       final waitReportList = <HistoriesResponseResponseMapTnxHistoryList>[];
       final isFirst = _isFirstGetTransOrders();
@@ -846,14 +795,13 @@ class AccountData implements Account {
 
       // waitReportList.clear();
 
-      logger.i('end update order.phone: $phoneNumber');
-      lastUpdateTime = DateTime.now();
-      dataUpdated?.call();
+      orderSync.finish(isSuccess, DateTime.now());
     } catch (e) {
-      logger.e('e: $e');
+      orderSync.finish(false, DateTime.now());
+      logger.e('Order update failed: ${e.runtimeType}');
     } finally {
-      lastUpdateTime = DateTime.now();
       _updatingOrder = false;
+      dataUpdated?.call();
     }
   }
 
