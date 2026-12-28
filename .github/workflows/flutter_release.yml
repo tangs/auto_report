@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        bank: [kbz, wave, kbiz, aya]
+        bank: [kbz, wave] # 暂时只构建 kbz 和 wave，需要时加回 kbiz, aya
         include:
           - bank: kbz
             app_name: "kbz report"
@@ -18,12 +18,12 @@ jobs:
           - bank: wave
             app_name: "wave report"
             logo: "ic_wave_logo.png"
-          - bank: kbiz
-            app_name: "kbiz report"
-            logo: "ic_bank_logo.png"
-          - bank: aya
-            app_name: "aya report"
-            logo: "ic_bank_logo.png"
+          # - bank: kbiz
+          #   app_name: "kbiz report"
+          #   logo: "ic_bank_logo.png"
+          # - bank: aya
+          #   app_name: "aya report"
+          #   logo: "ic_bank_logo.png"
 
     steps:
     - name: Checkout repository
@@ -119,7 +119,6 @@ jobs:
             包含以下版本：
             - KBZ Reporter
             - Wave Reporter
-            - KBIZ Reporter
           draft: false
           prerelease: false
           files: |
