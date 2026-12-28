@@ -1,7 +1,6 @@
 /// Shared pause after an explicit Cloudflare block of Wave history requests.
 class HistoryCooldown {
-  // Temporarily shortened for local testing.
-  static const duration = Duration(seconds: 10);
+  static const duration = Duration(minutes: 10);
   DateTime? blockedUntil;
 
   void observe(Map<String, dynamic> result, DateTime now) {
