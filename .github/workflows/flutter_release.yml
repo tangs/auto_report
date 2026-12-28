@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-and-publish:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     strategy:
       matrix:
         bank: [kbz, wave, kbiz, aya]
@@ -60,10 +60,10 @@ jobs:
 
     - name: Setup bank configuration
       run: |
-        sed -i "" "s/static BankType bankType = BankType.*;/static BankType bankType = BankType.${{ matrix.bank }};/g" lib/config/global_config.dart
-        sed -i '' 's|assets/ic_.*logo.png|assets/${{ matrix.logo }}|g' pubspec.yaml
-        sed -i '' 's|applicationId = "com.example.auto_report.*"|applicationId = "com.example.auto_report.${{ matrix.bank }}"|g' android/app/build.gradle
-        sed -i '' 's|android:label=".*report.*"|android:label="${{ matrix.app_name }}"|g' android/app/src/main/AndroidManifest.xml
+        sed -i "s/static BankType bankType = BankType.*;/static BankType bankType = BankType.${{ matrix.bank }};/g" lib/config/global_config.dart
+        sed -i 's|assets/ic_.*logo.png|assets/${{ matrix.logo }}|g' pubspec.yaml
+        sed -i 's|applicationId = "com.example.auto_report.*"|applicationId = "com.example.auto_report.${{ matrix.bank }}"|g' android/app/build.gradle
+        sed -i 's|android:label=".*report.*"|android:label="${{ matrix.app_name }}"|g' android/app/src/main/AndroidManifest.xml
     
     - name: Setup Icons
       run: |
