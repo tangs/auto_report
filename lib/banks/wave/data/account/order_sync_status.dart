@@ -32,7 +32,7 @@ class OrderSyncStatus {
     final source =
         result['blockedUntil'] == null ? 'network' : 'local-cooldown';
     return '[WAVE_TNX_RESPONSE] source=$source status=${result["status"]} '
-        'autoReportVersion=${result["clientAppVersion"]} '
+        'requestPath=${result["requestPath"]} autoReportVersion=${result["clientAppVersion"]} '
         'contentType=${result["contentType"]} cfRay=${result["cfRay"]} '
         'retryAfterSeconds=${result["retryAfterSeconds"]}';
   }

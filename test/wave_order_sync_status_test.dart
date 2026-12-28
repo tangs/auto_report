@@ -31,6 +31,10 @@ void main() {
     expect(OrderSyncStatus.failureMessage(response),
         contains('Cloudflare blocked'));
     final log = OrderSyncStatus.summary(response);
+    response['requestPath'] =
+        '/v3/mfs-customer/tnxhistory-utility/v2/tnx-histories';
+    expect(OrderSyncStatus.summary(response),
+        contains('requestPath=/v3/mfs-customer/'));
     expect(log, contains('cfRay=abc'));
     expect(log, isNot(contains('private')));
     expect(log, isNot(contains('secret')));

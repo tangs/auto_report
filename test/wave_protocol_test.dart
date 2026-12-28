@@ -4,7 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:auto_report/banks/wave/data/proto/response/generate_otp_response.dart';
 
 void main() {
-  test('security token endpoint matches captured native request without query', () {
+  test('security token endpoint matches captured native request without query',
+      () {
     expect(Config.securityTokenUri.scheme, 'https');
     expect(Config.securityTokenUri.host, 'app.wavemoney.io');
     expect(Config.securityTokenUri.port, 443);
@@ -42,7 +43,11 @@ void main() {
     );
     expect(js, contains('"versionCode": "1473"'));
     expect(js, contains('"appVersion": "2.7.1"'));
-    expect(js, contains('tnx-histories?limit=20&offset=40'));
+    expect(
+        js,
+        contains(
+            '/v3/mfs-customer/tnxhistory-utility/v2/tnx-histories?limit=20&offset=40'));
+    expect(js, isNot(contains('/merchant-app/')));
     expect(js, contains('"wmt-mfs": "test-session"'));
   });
 }

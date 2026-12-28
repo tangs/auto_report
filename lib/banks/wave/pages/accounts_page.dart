@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:auto_report/banks/wave/config/config.dart';
+import 'package:auto_report/banks/wave/network/history_cooldown.dart';
 import 'package:auto_report/banks/wave/data/account/account_data.dart';
 import 'package:auto_report/banks/wave/widgets/test_cash_button.dart';
 import 'package:auto_report/banks/wave/widgets/device_actions.dart';
@@ -25,13 +26,12 @@ typedef ReLoginCallback =
 class WaveTnxHistoryWebClient {
   static const _baseUrl = 'https://api.wavemoney.io:8100/v2/wave-tnx-history/';
   static const _pageUrl = '$_baseUrl?mixpanel_source=Home+Screen';
-  static const _cloudflareCooldown = Duration(minutes: 30);
+  static final _historyCooldown = HistoryCooldown();
   static const _minimumRequestInterval = Duration(seconds: 3);
   static WebViewController? _attachedController;
   static Completer<void>? _readyCompleter;
   static Future<void> _requestQueue = Future<void>.value();
   static int _bridgeSeq = 0;
-  static DateTime? _blockedUntil;
   static DateTime? _lastNetworkRequestAt;
   static final _pendingRequests = <int, Completer<Map<String, dynamic>>>{};
 
@@ -218,7 +218,7 @@ class WaveTnxHistoryWebClient {
     required int limit,
     required int offset,
   }) {
-    final blockedUntil = _blockedUntil;
+    final blockedUntil = _historyCooldown.blockedUntil;
     if (blockedUntil == null || !blockedUntil.isAfter(DateTime.now())) {
       return null;
     }
@@ -251,27 +251,7 @@ class WaveTnxHistoryWebClient {
   }
 
   static void _updateCloudflareState(Map<String, dynamic> result) {
-    if (result['status'] == 200) {
-      _blockedUntil = null;
-      return;
-    }
-
-    final body = result['body'];
-    final contentType = result['contentType']?.toString().toLowerCase() ?? '';
-    final bodyText = body is String ? body.toLowerCase() : '';
-    final isCloudflareBlock =
-        result['status'] == 403 &&
-        contentType.contains('text/html') &&
-        (bodyText.contains('cloudflare') ||
-            bodyText.contains('sorry, you have been blocked') ||
-            bodyText.contains('attention required'));
-    if (!isCloudflareBlock) {
-      return;
-    }
-
-    _blockedUntil = DateTime.now().add(_cloudflareCooldown);
-    result['cloudflareBlocked'] = true;
-    result['retryAfterSeconds'] = _cloudflareCooldown.inSeconds;
+    _historyCooldown.observe(result, DateTime.now());
   }
 
   @visibleForTesting
@@ -319,7 +299,7 @@ class WaveTnxHistoryWebClient {
     };
 
     try {
-      const targetUrl = "/merchant-app/tnxhistory-utility/v2/tnx-histories?limit=$limit&offset=$offset";
+      const targetUrl = "/v3/mfs-customer/tnxhistory-utility/v2/tnx-histories?limit=$limit&offset=$offset";
       console.log("[AUTO_REPORT_TNX][$requestId] GET " + targetUrl);
       const fetchPromise = fetch(targetUrl, {
         method: "GET",
@@ -344,6 +324,7 @@ class WaveTnxHistoryWebClient {
         status: res.status,
         statusText: res.statusText,
         responseUrl: res.url,
+        requestPath: new URL(targetUrl, location.origin).pathname,
         contentType: res.headers.get("content-type"),
         cfRay: res.headers.get("cf-ray"),
         nextWmtMfs: res.headers.get("wmt-mfs"),
